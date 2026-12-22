@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# dcache-sync's own metadata, in case a synced folder is used for testing here
+.dcache-sync/
+.dcache-sync-*
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

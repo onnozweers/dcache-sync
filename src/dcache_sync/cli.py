@@ -1,0 +1,211 @@
+"""The ``dcache-sync`` command.
+
+    dcache-sync init   ~/dCache /pnfs/example.org/data/users/alice/sync --tokenclient surf
+    dcache-sync status ~/dCache       # what would happen (dry run)
+    dcache-sync sync   ~/dCache       # one sync round
+    dcache-sync watch  ~/dCache       # keep syncing
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Optional
+
+from dcache_sync import __version__
+from dcache_sync.config import META_DIR, Config
+from dcache_sync.planner import Plan
+
+
+def find_root(start: str) -> Path:
+    """The dcache-sync folder containing ``start`` (so it also works from a subfolder)."""
+    p = Path(start).expanduser().resolve()
+    for candidate in (p, *p.parents):
+        if Config.path_for(candidate).is_file():
+            return candidate
+    raise SystemExit(
+        f"'{start}' is not inside a dcache-sync folder. Set one up with:\n"
+        "    dcache-sync init <local folder> <dCache folder>"
+    )
+
+
+def connect(config: Config):
+    from ada import AdaClient
+
+    from dcache_sync.remote import AdaRemote
+
+    client = AdaClient(**config.ada_kwargs())
+    return AdaRemote(client, config.remote_root, door=config.webdav_door,
+                     trash=config.remote_trash)
+
+
+def make_syncer(root: Path):
+    from dcache_sync.sync import Syncer
+
+    config = Config.load(root)
+    return Syncer(root, config, connect(config))
+
+
+# ---- commands ----
+
+def cmd_init(args) -> int:
+    root = Path(args.local).expanduser().resolve()
+    if Config.path_for(root).exists() and not args.force:
+        raise SystemExit(
+            f"'{root}' is already a dcache-sync folder. Use --force to set it up again.")
+    remote_root = "/" + args.remote.strip("/")
+    config = Config(
+        remote_root=remote_root, api=args.api, tokenfile=args.tokenfile,
+        tokenclient=args.tokenclient, netrc=args.netrc, proxy=args.proxy,
+        webdav_door=args.door, use_events=not args.no_events,
+    )
+    remote = connect(config)  # fails early on bad API URL or credentials
+    try:
+        entry = remote.stat("")
+        if entry is None:
+            if not args.create:
+                raise SystemExit(
+                    f"dCache folder '{remote_root}' does not exist. "
+                    "Add --create to create it.")
+            remote.mkdir("")
+        elif not entry.is_dir:
+            raise SystemExit(f"'{remote_root}' in dCache is a file, not a folder.")
+        whoami = remote.client.whoami()
+    finally:
+        remote.close()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / META_DIR).mkdir(mode=0o700, exist_ok=True)
+    config.save(root)
+    print(f"dcache-sync folder set up: {root}  <->  dCache {remote_root}"
+          + (f"  (as {whoami.username})" if whoami.username else ""))
+    print("Next: 'dcache-sync status' to see what the first sync will do, then 'dcache-sync sync'.")
+    return 0
+
+
+def print_plan(plan: Plan, verbose: bool) -> None:
+    work = plan.work
+    if not work and not plan.skipped:
+        print("Everything is in sync.")
+        return
+    for action in work:
+        print("  " + action.describe())
+    for skip in plan.skipped:
+        print(f"  {'skipped':24} {skip.path}  ({skip.reason})")
+    counts = Counter(a.kind for a in work)
+    print(", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items()) or "no changes",
+          f"; {len(plan.skipped)} skipped" if plan.skipped else "")
+
+
+def cmd_status(args) -> int:
+    syncer = make_syncer(find_root(args.folder))
+    try:
+        result = syncer.round(dry_run=True)
+        print_plan(result.plan, args.verbose)
+        try:
+            syncer.check_limits(result.plan)
+        except Exception as exc:
+            print(f"\nNote: {exc}")
+    finally:
+        syncer.close()
+    return 0
+
+
+def cmd_sync(args) -> int:
+    from dcache_sync.sync import MassDeleteError
+
+    syncer = make_syncer(find_root(args.folder))
+    try:
+        result = syncer.round(allow_mass_delete=args.allow_mass_delete)
+    except MassDeleteError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except RuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    finally:
+        syncer.close()
+    rep = result.report
+    changed = [a for a in rep.done if a.kind not in ("record", "drop")]
+    print(f"{len(changed)} change(s) synced"
+          + (f", {len(rep.retry)} postponed to the next round" if rep.retry else "")
+          + (f", {len(result.plan.skipped)} skipped" if result.plan.skipped else "")
+          + (f", {len(rep.errors)} FAILED" if rep.errors else "") + ".")
+    for action, msg in rep.errors:
+        print(f"  failed: {action.path}: {msg}", file=sys.stderr)
+    return 1 if rep.errors else 0
+
+
+def cmd_watch(args) -> int:
+    from dcache_sync.watch import Watcher
+
+    syncer = make_syncer(find_root(args.folder))
+    try:
+        Watcher(syncer).run()
+    finally:
+        syncer.close()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dcache-sync", description="Two-way sync between a local folder and dCache.")
+    parser.add_argument("--version", action="version", version=f"dcache-sync {__version__}")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show each step")
+    parser.add_argument("--debug", action="store_true", help="also show HTTP requests")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init", help="connect a local folder to a dCache folder")
+    p.add_argument("local", help="local folder (created if missing)")
+    p.add_argument("remote", help="dCache folder, e.g. /pnfs/example.org/data/alice/dcache-sync")
+    p.add_argument("--api", help="dCache REST API URL (default: from ada.conf)")
+    auth = p.add_mutually_exclusive_group()
+    auth.add_argument("--tokenfile", help="file with a macaroon or OIDC token")
+    auth.add_argument("--tokenclient", help="oidc-agent account (recommended: tokens are renewed)")
+    auth.add_argument("--netrc", nargs="?", const="", help="netrc file (default ~/.netrc)")
+    auth.add_argument("--proxy", nargs="?", const="", help="X.509 proxy file")
+    p.add_argument("--door", help="WebDAV door URL (default: found automatically)")
+    p.add_argument("--create", action="store_true", help="create the dCache folder if needed")
+    p.add_argument("--no-events", action="store_true", help="poll instead of using dCache events")
+    p.add_argument("--force", action="store_true", help="overwrite an existing setup")
+    p.set_defaults(func=cmd_init)
+
+    for name, func, text in (
+        ("status", cmd_status, "show what a sync would do, without changing anything"),
+        ("sync", cmd_sync, "sync once"),
+        ("watch", cmd_watch, "keep syncing as files change"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("folder", nargs="?", default=".", help="dcache-sync folder (default: here)")
+        if name == "sync":
+            p.add_argument("--allow-mass-delete", action="store_true",
+                           help="allow this round to delete more files than the safety limit")
+        p.set_defaults(func=func)
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    level = logging.DEBUG if args.debug else logging.INFO if args.verbose else logging.WARNING
+    if args.command == "watch":
+        level = min(level, logging.INFO)
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)-7s %(message)s",
+                        datefmt="%H:%M:%S")
+    if not args.debug:
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        return args.func(args)
+    except FileNotFoundError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except Exception as exc:
+        if type(exc).__module__.startswith("ada"):
+            print(f"dCache/ADA error: {exc}", file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

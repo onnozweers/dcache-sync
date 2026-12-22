@@ -1,0 +1,105 @@
+"""Per-folder configuration, kept in ``<local root>/.dcache-sync/config.json``.
+
+Credentials themselves are never stored here, only *how* to get them
+(a token file, an oidc-agent account, a netrc file or a proxy), which is
+passed on to :class:`ada.AdaClient`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
+
+META_DIR = ".dcache-sync"
+CONFIG_FILE = "config.json"
+
+DEFAULT_IGNORE = [
+    ".dcache-sync",          # our own metadata
+    ".dcache-sync-*",        # temporary uploads, on both sides
+    "*.dcache-sync-part",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "~$*",              # MS Office lock files
+    ".~lock.*#",        # LibreOffice lock files
+    "*.swp",
+    "*~",
+]
+
+
+@dataclass
+class Config:
+    #: Absolute dCache path of the remote folder, e.g. ``/pnfs/.../home/alice/dcache-sync``.
+    remote_root: str
+    #: dCache REST API URL. None: use Ada's own configuration (ada.conf, $ada_api).
+    api: Optional[str] = None
+    #: Authentication, passed on to AdaClient. At most one should be set;
+    #: when none is set, Ada's own configuration decides.
+    tokenfile: Optional[str] = None
+    tokenclient: Optional[str] = None
+    netrc: Optional[str] = None
+    proxy: Optional[str] = None
+    #: WebDAV door URL. None: let Ada find one.
+    webdav_door: Optional[str] = None
+
+    ignore: list[str] = field(default_factory=lambda: list(DEFAULT_IGNORE))
+
+    #: Refuse a sync round that would delete more files than this...
+    max_deletes: int = 50
+    #: ...or more than this fraction of all synced files (if there are
+    #: at least 20). Override once with ``dcache-sync sync --allow-mass-delete``.
+    max_delete_fraction: float = 0.3
+
+    #: Use dCache storage events to notice remote changes.
+    use_events: bool = True
+    #: Full remote scan interval in seconds when events are not available.
+    poll_interval: int = 300
+    #: Full remote scan interval in seconds as a safety net when events work.
+    full_scan_interval: int = 3600
+    #: Wait this many seconds after a local change before syncing, so a
+    #: burst of changes (e.g. saving or unpacking) is handled at once.
+    debounce: float = 3.0
+    #: Local files modified less than this many seconds ago are left
+    #: for the next round: they may still be being written.
+    settle_time: float = 2.0
+
+    #: If set, remote files that dcache-sync deletes are moved into this
+    #: dCache directory instead (it must be outside remote_root).
+    remote_trash: Optional[str] = None
+
+    # ---- loading and saving ----
+
+    @staticmethod
+    def path_for(local_root: Path) -> Path:
+        return local_root / META_DIR / CONFIG_FILE
+
+    @classmethod
+    def load(cls, local_root: Path) -> "Config":
+        path = cls.path_for(local_root)
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"'{local_root}' is not a dcache-sync folder (no {META_DIR}/{CONFIG_FILE}). "
+                f"Set it up with: dcache-sync init '{local_root}' <dCache path>"
+            )
+        data = json.loads(path.read_text(encoding="utf-8"))
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def save(self, local_root: Path) -> None:
+        path = self.path_for(local_root)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
+    def ada_kwargs(self) -> dict:
+        """Keyword arguments for :class:`ada.AdaClient`."""
+        kwargs = {}
+        for key in ("api", "tokenfile", "tokenclient", "netrc", "proxy"):
+            value = getattr(self, key)
+            if value is not None:
+                kwargs[key] = value
+        return kwargs

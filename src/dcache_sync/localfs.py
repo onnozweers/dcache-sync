@@ -1,0 +1,212 @@
+"""The local side: scanning the sync folder and changing files safely."""
+
+from __future__ import annotations
+
+import fnmatch
+import logging
+import os
+import re
+import shutil
+import socket
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import Optional
+
+from dcache_sync import checksum as cks
+from dcache_sync.config import META_DIR
+from dcache_sync.models import Entry, Snapshot
+from dcache_sync.state import State
+
+logger = logging.getLogger("dcache_sync.local")
+
+#: True on file systems that usually ignore case (macOS, Windows).
+CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
+
+_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+_WINDOWS_BAD_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+
+
+class Ignore:
+    """Decides which paths are not synced, from shell-style patterns.
+
+    A pattern without ``/`` matches any single path component (so
+    ``.DS_Store`` is ignored in every directory); a pattern with ``/``
+    matches the whole relative path.
+    """
+
+    def __init__(self, patterns: list[str]) -> None:
+        self.name_patterns = [p for p in patterns if "/" not in p]
+        self.path_patterns = [p.strip("/") for p in patterns if "/" in p]
+
+    def __call__(self, rel: str) -> bool:
+        for part in PurePosixPath(rel).parts:
+            if any(fnmatch.fnmatchcase(part, p) for p in self.name_patterns):
+                return True
+        return any(fnmatch.fnmatchcase(rel, p) for p in self.path_patterns)
+
+
+def name_problem(rel: str) -> Optional[str]:
+    """Why a remote path can't be created locally on this OS, or None."""
+    for part in PurePosixPath(rel).parts:
+        if sys.platform == "win32":
+            if _WINDOWS_BAD_CHARS.search(part):
+                return "contains a character that Windows does not allow"
+            if part.endswith((" ", ".")):
+                return "ends with a space or dot, which Windows does not allow"
+            if _WINDOWS_RESERVED.match(part):
+                return "is a reserved name on Windows"
+    return None
+
+
+def conflict_name(rel: str, when: Optional[datetime] = None) -> str:
+    """``dir/report.docx`` -> ``dir/report (conflict 2026-12-20 1530 laptop).docx``."""
+    when = when or datetime.now()
+    host = socket.gethostname().split(".")[0] or "local"
+    p = PurePosixPath(rel)
+    stem, suffix = p.stem, p.suffix
+    if p.name.startswith(".") and not suffix:
+        stem, suffix = p.name, ""
+    name = f"{stem} (conflict {when:%Y-%m-%d %H%M%S} {host}){suffix}"
+    return str(p.with_name(name))
+
+
+class LocalFS:
+    def __init__(self, root: Path, ignore: Ignore, settle_time: float = 2.0) -> None:
+        self.root = root
+        self.ignore = ignore
+        self.settle_time = settle_time
+        self.meta = root / META_DIR
+        self.tmp_dir = self.meta / "tmp"
+        self.trash_dir = self.meta / "trash"
+
+    def abs(self, rel: str) -> Path:
+        return self.root.joinpath(*PurePosixPath(rel).parts) if rel else self.root
+
+    # ---- scanning ----
+
+    def scan(self, state: State) -> Snapshot:
+        """Walk the folder. Checksums come from the cache when a file's
+        size, mtime and inode are unchanged; otherwise it is read."""
+        if not self.meta.is_dir():
+            # The folder is gone or replaced (e.g. an unmounted disk).
+            # Treating that as "everything deleted" would wipe the remote.
+            raise RuntimeError(
+                f"The dcache-sync folder '{self.root}' is missing or has no {META_DIR} "
+                "directory. Is the disk mounted? Nothing was synced."
+            )
+        snap = Snapshot()
+        now = time.time()
+        self._walk("", snap, state, now)
+        state.forget_cache({p for p, e in snap.entries.items() if not e.is_dir})
+        return snap
+
+    def _walk(self, rel_dir: str, snap: Snapshot, state: State, now: float) -> None:
+        try:
+            with os.scandir(self.abs(rel_dir)) as it:
+                children = list(it)
+        except OSError as exc:
+            logger.warning("Cannot read local folder '%s': %s", rel_dir or ".", exc)
+            snap.failed.add(rel_dir)
+            return
+        for child in children:
+            rel = f"{rel_dir}/{child.name}" if rel_dir else child.name
+            if self.ignore(rel):
+                continue
+            try:
+                if child.is_symlink():
+                    logger.info("Skipping symbolic link '%s'.", rel)
+                    continue
+                st = child.stat(follow_symlinks=False)
+            except OSError as exc:
+                logger.warning("Cannot read '%s': %s", rel, exc)
+                snap.unstable.add(rel)
+                continue
+            if child.is_dir(follow_symlinks=False):
+                snap.entries[rel] = Entry(rel, True, mtime=st.st_mtime)
+                self._walk(rel, snap, state, now)
+                continue
+            if not child.is_file(follow_symlinks=False):
+                continue  # sockets, devices, fifos
+            fileid = f"{st.st_dev}:{st.st_ino}"
+            if now - st.st_mtime < self.settle_time:
+                snap.unstable.add(rel)  # probably still being written
+                logger.debug("'%s' changed very recently; leaving it for the next round.", rel)
+            sums = state.cached_checksums(rel, st.st_size, st.st_mtime_ns, fileid)
+            if sums is None or "adler32" not in sums:
+                try:
+                    sums = cks.compute(str(self.abs(rel)))
+                except OSError as exc:
+                    logger.warning("Cannot read '%s': %s", rel, exc)
+                    snap.unstable.add(rel)
+                    continue
+                state.cache_checksums(rel, st.st_size, st.st_mtime_ns, fileid, sums)
+            snap.entries[rel] = Entry(
+                rel, False, size=st.st_size, checksums=sums, mtime=st.st_mtime,
+                fileid=fileid, mtime_ns=st.st_mtime_ns,
+            )
+
+    def checksums_for(self, rel: str, algorithms: tuple[str, ...]) -> dict[str, str]:
+        return cks.compute(str(self.abs(rel)), algorithms)
+
+    def unchanged_since_scan(self, entry: Entry) -> bool:
+        """Cheap check, right before a destructive step, that the file is
+        still exactly what the scan saw."""
+        try:
+            st = self.abs(entry.path).stat()
+        except FileNotFoundError:
+            return False
+        return st.st_size == entry.size and st.st_mtime_ns == entry.mtime_ns
+
+    # ---- changing files ----
+
+    def new_tmp_path(self) -> Path:
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        return self.tmp_dir / f"{uuid.uuid4().hex}.dcache-sync-part"
+
+    def install(self, tmp: Path, rel: str, mtime: Optional[float]) -> os.stat_result:
+        """Move a downloaded temp file into place, atomically."""
+        target = self.abs(rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mtime is not None:
+            os.utime(tmp, (mtime, mtime))
+        os.replace(tmp, target)
+        return target.stat()
+
+    def to_trash(self, rel: str) -> None:
+        """Move a file or directory into ``.dcache-sync/trash/<date>/``, so a
+        deletion that came from the other side can still be undone."""
+        src = self.abs(rel)
+        day = datetime.now().strftime("%Y-%m-%d")
+        dest = self.trash_dir / day / Path(*PurePosixPath(rel).parts)
+        if dest.exists():
+            dest = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dest))
+
+    def rmdir(self, rel: str) -> bool:
+        """Remove an empty directory. Returns False if it is not empty."""
+        try:
+            self.abs(rel).rmdir()
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    def mkdir(self, rel: str) -> None:
+        self.abs(rel).mkdir(parents=True, exist_ok=True)
+
+    def move(self, old: str, new: str) -> None:
+        target = self.abs(new)
+        if target.exists():
+            raise FileExistsError(f"'{new}' already exists locally.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(self.abs(old), target)
+
+    def stat_entry(self, rel: str, checksums: dict[str, str]) -> Entry:
+        st = self.abs(rel).stat()
+        return Entry(rel, False, size=st.st_size, checksums=checksums, mtime=st.st_mtime,
+                     fileid=f"{st.st_dev}:{st.st_ino}", mtime_ns=st.st_mtime_ns)

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dcache-sync"
+version = "0.1.0"
+description = "Two-way sync between a local folder and a dCache folder, built on ADA"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "GPL-3.0"}
+dependencies = ["dcache-pyclient>=1.1"]
+
+[project.optional-dependencies]
+watch = ["watchdog>=3"]
+oidc-agent = ["dcache-pyclient[oidc-agent]"]
+
+[project.scripts]
+dcache-sync = "dcache_sync.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
