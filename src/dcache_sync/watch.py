@@ -60,12 +60,56 @@ class RemoteEvents(threading.Thread):
 
     # ---- subscriptions ----
 
+    def _new_channel(self) -> None:
+        """Create a channel, and forget the previous one.
+
+        dCache answers with an empty body and the channel's URL in the
+        Location header. Ada (1.1.2) looks for an ID in the body, so its
+        own method can't be used. (See README, "Wishes for Ada".)
+        """
+        api, state = self.remote.api, self.service._state
+        while old := state.find_channel_id_by_name(self.channel_name):
+            state.delete_channel_files(old)
+        response = api.post_raw("events/channels", json={})
+        if response.status_code >= 400:
+            api._handle_response(response)  # raises the matching Ada exception
+        channel_id = response.headers.get("location", "").rstrip("/").rsplit("/", 1)[-1]
+        if not channel_id:
+            raise EventsUnavailable("dCache did not return the address of the new event channel")
+        state.save_channel_name(channel_id, self.channel_name)
+        self.channel_id = channel_id
+        self.subscribed.clear()
+        self.sub_paths.clear()
+
+    def _replace_channel(self) -> None:
+        """The channel expired (e.g. after a laptop sleep): set up a new one."""
+        with self._lock:
+            dirs = set(self.subscribed)
+            self._new_channel()
+        # A folder that is gone by now can't be subscribed to. The full scan
+        # that follows finds out, and ensure() is called again after it.
+        for rel in sorted(dirs, key=len):
+            try:
+                self.ensure({rel}, remove=False)
+            except EventsUnavailable as exc:
+                logger.debug("%s", exc)
+
     def start_channel(self, dirs: set[str]) -> None:
+        from ada.exceptions import AdaNotFoundError
+
         try:
-            channel = self.service._get_or_create_channel(self.channel_name)
-            self.channel_id = channel.channel_id
-            self._load_existing()
+            state = self.service._state
+            self.channel_id = state.find_channel_id_by_name(self.channel_name)
+            if self.channel_id is None:
+                self._new_channel()
+            else:
+                try:
+                    self._load_existing()
+                except AdaNotFoundError:  # channels expire when nobody listens
+                    self._new_channel()
             self.ensure(dirs)
+            # Anything that changed between the scan and the subscriptions.
+            self.out.put(FULL)
         except EventsUnavailable:
             raise
         except Exception as exc:
@@ -86,15 +130,7 @@ class RemoteEvents(threading.Thread):
         aren't duplicated. Only unknown subscriptions are looked up.
         """
         api = self.remote.api
-        try:
-            urls = api.get(f"events/channels/{self.channel_id}/subscriptions") or []
-        except Exception:
-            # The saved channel no longer exists in dCache (they expire): make a new one.
-            channel = self.service._get_or_create_channel(self.channel_name, force=True)
-            self.channel_id = channel.channel_id
-            self.subscribed.clear()
-            self.sub_paths.clear()
-            urls = []
+        urls = api.get(f"events/channels/{self.channel_id}/subscriptions") or []
         for url in urls:
             sub_id = url.rstrip("/").rsplit("/", 1)[-1]
             if sub_id in self.sub_paths:
@@ -113,10 +149,12 @@ class RemoteEvents(threading.Thread):
         if url.startswith(api.base_url):
             api.delete(url[len(api.base_url):].lstrip("/"))
 
-    def ensure(self, dirs: set[str]) -> None:
+    def ensure(self, dirs: set[str], remove: bool = True) -> None:
         """Subscribe to new directories, unsubscribe from removed ones."""
+        from ada.exceptions import AdaNotFoundError
+
         with self._lock:
-            for rel in sorted(set(self.subscribed) - dirs):
+            for rel in sorted(set(self.subscribed) - dirs) if remove else ():
                 url = self.subscribed.pop(rel)
                 self.sub_paths = {k: v for k, v in self.sub_paths.items() if v != rel}
                 try:
@@ -128,18 +166,33 @@ class RemoteEvents(threading.Thread):
             for rel in new:
                 try:
                     self.service._add_subscription(self.channel_id, self.remote.full(rel))
+                except AdaNotFoundError:
+                    # The folder was just removed (its parent gets an event),
+                    # or the channel expired (run() will replace it).
+                    logger.debug("Not found when subscribing to '%s'.", rel)
+                    continue
                 except Exception as exc:
                     raise EventsUnavailable(
                         f"could not subscribe to events for '{rel or '/'}' "
                         f"({len(self.subscribed)} folders subscribed so far): {exc}"
                     ) from exc
                 self.subscribed[rel] = ""
+                # List it once more: files may have appeared before we subscribed.
+                self.out.put(rel)
             if new:
-                self._load_existing()
+                try:
+                    self._load_existing()
+                except Exception as exc:
+                    # Not fatal: _on_event looks up subscriptions it doesn't know.
+                    logger.debug("Could not list the subscriptions: %s", exc)
 
     # ---- streaming ----
 
     def run(self) -> None:
+        import httpx
+
+        from ada.exceptions import AdaNotFoundError
+
         backoff = 5
         last_id = None
         while not self.stop_event.is_set():
@@ -151,6 +204,23 @@ class RemoteEvents(threading.Thread):
                     self._on_event(ev)
                     if self.stop_event.is_set():
                         return
+                # The server closed the stream; don't reconnect in a tight loop.
+                self.stop_event.wait(1)
+            except httpx.ReadTimeout:
+                # Nothing happened for a while. Reconnect, in case the
+                # connection is dead; last_id makes dCache resend what we missed.
+                logger.debug("No dCache events for a while; reconnecting.")
+            except AdaNotFoundError:
+                logger.info("The dCache event channel has expired; making a new one.")
+                last_id = None
+                try:
+                    self._replace_channel()
+                except Exception as exc:
+                    logger.warning("Could not make a new event channel (%s); "
+                                   "trying again in %ds.", exc, backoff)
+                    self.stop_event.wait(backoff)
+                    backoff = min(backoff * 2, 300)
+                self.out.put(FULL)  # we may have missed events
             except Exception as exc:
                 self.healthy = False
                 logger.warning("dCache event stream interrupted (%s); reconnecting in %ds.",

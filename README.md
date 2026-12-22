@@ -7,8 +7,9 @@ REST API and a WebDAV door directly, through
 
 **Status: prototype (0.1).** The sync engine is tested against an
 in-memory stand-in that behaves like dCache where it matters, and the
-Ada adapter against recorded-style API responses. It has **not yet run
-against a live dCache instance.** See "To verify on a real dCache" below.
+Ada adapter against recorded-style API responses. Both the sync and watch
+modes have been tried on a dCache test server (a `master` snapshot, December
+2026), but not yet in daily use. See "Checked on a real dCache" below.
 
 ## Usage
 
@@ -98,51 +99,66 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
-## To verify on a real dCache
+## Checked on a real dCache
 
-1. The directory listing includes checksums for all children (expected).
-2. Subscribing with only `{"path": ...}` gives all inotify events, and
-   what the per-channel subscription limit is.
-3. Channel lifetime: dcache-sync reuses its channel and recreates it when it
-   has expired. Check that this behaves well across a laptop sleep.
-4. A file being uploaded shows up without a checksum (dcache-sync relies on
-   that to leave it alone).
-5. `mv` of a freshly uploaded `.dcache-sync-up-*` file onto the real name.
+On a test server running a `master` snapshot, December 2026, with a netrc
+login:
+
+* A directory listing includes the checksums of all children.
+* Subscribing with only `{"path": ...}` gives create and delete events,
+  enough to follow changes within seconds. (Move events were not looked at
+  separately.)
+* A file that is still being uploaded has no checksum and locality `NONE`,
+  so it is left alone.
+* A channel expires 300 s after the last client disconnects (default; the
+  maximum is a day) and then answers 404. dcache-sync makes a new channel,
+  subscribes again and does a full scan. A user can have 128 channels.
+* Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
+
+Still to check:
+
+1. The maximum number of subscriptions per channel (large folder trees).
+2. A real laptop sleep. Only a deleted channel was tried.
+3. Files that are only on tape, and other logins than netrc.
 
 ## Wishes for Ada
 
 Things found while building on dcache-pyclient 1.1.2. dcache-sync works
 around each of them, but they would be better fixed in Ada.
 
-1. **Event type is overwritten.** `EventService._stream_events` builds
+1. **Creating an event channel always fails** ("no ID returned").
+   `EventService._get_or_create_channel` looks for the ID in the response
+   body, but dCache sends an empty body and puts the channel's URL in the
+   `Location` header.
+2. **Event type is overwritten.** `EventService._stream_events` builds
    `{"event": event_type, "id": ..., **event_data}`. inotify data has its
    own `"event"` key (`{name, mask, cookie}`), so `"inotify"` is replaced
    by that dict. Suggest nesting the data, e.g. `{"type":..., "id":...,
    "data": {...}}`, or returning `SSEEvent` objects (the model exists).
-2. **`subscribe(recursive=True)` doesn't recurse.** It only sets a
-   `flags` field, while the bash ADA subscribes every subdirectory and
-   follows new ones (`IN_CREATE,IN_ISDIR`).
-3. **Checksums for a directory cost one API call per file.**
+3. **`subscribe(recursive=True)` doesn't recurse.** It only sets a
+   `flags` field (as a string, where dCache's schema wants a list), while
+   the bash ADA subscribes every subdirectory and follows new ones (`IN_CREATE,IN_ISDIR`).
+4. **Checksums for a directory cost one API call per file.**
    `ChecksumService.get` lists the directory, then queries each file. A
    single `children=true&checksum=true` call returns them all. A public
    method for "list a directory with all details" (size, mtime, PNFS ID,
    locality, checksums) would let dcache-sync drop its use of `client._api`.
-4. **Events are not public yet** (`AdaClient` has no event methods).
-   dcache-sync uses `_get_or_create_channel`, `_add_subscription` and
+5. **Events are not public yet** (`AdaClient` has no event methods).
+   dcache-sync uses `_state`, `_add_subscription` and
    `_stream_events`. `_add_subscription` also doesn't return the
    subscription URL, which is needed to map events to directories.
-5. **Per-file overhead in `upload`/`download`.** Each call does several
+6. **Per-file overhead in `upload`/`download`.** Each call does several
    namespace lookups and discovers the WebDAV door again. An option to
    reuse a door / `WebdavClient` would help bulk transfers. dcache-sync uses
    `WebdavClient` directly with one door.
-6. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
+7. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
    which also hides network and auth errors.
 
 ## Development
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 28 tests, no network
+.venv/bin/pytest           # 33 tests, no network
 ```
 
 Layout: `planner.py` (pure three-way logic), `executor.py` (careful
