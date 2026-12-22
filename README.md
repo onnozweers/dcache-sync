@@ -124,7 +124,10 @@ Still to check:
 ## Wishes for Ada
 
 Things found while building on dcache-pyclient 1.1.2. dcache-sync works
-around each of them, but they would be better fixed in Ada.
+around each of them, but they would be better fixed in Ada. Points 1, 2, 3
+and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
+yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
+about adding event commands.
 
 1. **Creating an event channel always fails** ("no ID returned").
    `EventService._get_or_create_channel` looks for the ID in the response
@@ -138,11 +141,10 @@ around each of them, but they would be better fixed in Ada.
 3. **`subscribe(recursive=True)` doesn't recurse.** It only sets a
    `flags` field (as a string, where dCache's schema wants a list), while
    the bash ADA subscribes every subdirectory and follows new ones (`IN_CREATE,IN_ISDIR`).
-4. **Checksums for a directory cost one API call per file.**
-   `ChecksumService.get` lists the directory, then queries each file. A
-   single `children=true&checksum=true` call returns them all. A public
-   method for "list a directory with all details" (size, mtime, PNFS ID,
-   locality, checksums) would let dcache-sync drop its use of `client._api`.
+4. **No public method to list a directory with all details** (size, mtime,
+   PNFS ID, locality, checksums) in one call. It would let dcache-sync drop
+   its use of `client._api` for scanning. For checksums alone,
+   [PR #116](https://github.com/sara-nl/dcache-pyclient/pull/116) does this.
 5. **Events are not public yet** (`AdaClient` has no event methods).
    dcache-sync uses `_state`, `_add_subscription` and
    `_stream_events`. `_add_subscription` also doesn't return the
