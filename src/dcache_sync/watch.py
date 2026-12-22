@@ -26,13 +26,21 @@ from pathlib import Path
 from typing import Optional
 
 from dcache_sync.config import META_DIR
-from dcache_sync.remote import AdaRemote
+from dcache_sync.remote import AdaRemote, parallel_map
 from dcache_sync.sync import MassDeleteError, Syncer
 
 logger = logging.getLogger("dcache_sync.watch")
 
 FULL = "*full*"           # queue marker: do a full remote scan
 LOCAL = "*local*"         # queue marker: something changed locally
+
+#: The events to subscribe to: only real changes. By default dCache also
+#: reports reading (IN_OPEN, IN_CLOSE_NOWRITE, IN_ACCESS). Our own listings
+#: cause those, so reacting to them would make us list folders forever.
+CHANGE_EVENTS = [
+    "IN_CREATE", "IN_CLOSE_WRITE", "IN_ATTRIB", "IN_DELETE", "IN_DELETE_SELF",
+    "IN_MOVED_FROM", "IN_MOVED_TO", "IN_MOVE_SELF",
+]
 
 
 class EventsUnavailable(Exception):
@@ -86,13 +94,9 @@ class RemoteEvents(threading.Thread):
         with self._lock:
             dirs = set(self.subscribed)
             self._new_channel()
-        # A folder that is gone by now can't be subscribed to. The full scan
-        # that follows finds out, and ensure() is called again after it.
-        for rel in sorted(dirs, key=len):
-            try:
-                self.ensure({rel}, remove=False)
-            except EventsUnavailable as exc:
-                logger.debug("%s", exc)
+        # Folders that are gone by now are skipped. The full scan that
+        # follows finds out, and ensure() is called again after it.
+        self.ensure(dirs, remove=False)
 
     def start_channel(self, dirs: set[str]) -> None:
         from ada.exceptions import AdaNotFoundError
@@ -131,55 +135,89 @@ class RemoteEvents(threading.Thread):
         """
         api = self.remote.api
         urls = api.get(f"events/channels/{self.channel_id}/subscriptions") or []
-        for url in urls:
-            sub_id = url.rstrip("/").rsplit("/", 1)[-1]
-            if sub_id in self.sub_paths:
-                continue
-            try:
-                path = (api.get_absolute(url) or {}).get("path", "")
-            except Exception:
-                continue
-            rel = self._rel(path)
+        unknown = [u for u in urls if self._sub_id(u) not in self.sub_paths]
+        for url, rel in zip(unknown, parallel_map(self._look_up, unknown,
+                                                  self.remote.concurrency)):
             if rel is not None:
-                self.subscribed[rel] = url
-                self.sub_paths[sub_id] = rel
+                self._add(rel, url)
+
+    @staticmethod
+    def _sub_id(url: str) -> str:
+        return url.rstrip("/").rsplit("/", 1)[-1]
+
+    def _add(self, rel: str, url: str) -> None:
+        self.subscribed[rel] = url
+        self.sub_paths[self._sub_id(url)] = rel
+
+    def _look_up(self, url: str) -> Optional[str]:
+        """The folder a subscription is for, or None if it can't be found."""
+        try:
+            return self._rel((self.remote.api.get_absolute(url) or {}).get("path", ""))
+        except Exception:
+            return None
+
+    def _subscribe(self, rel: str) -> Optional[str]:
+        """Subscribe to one folder. Returns the URL of the subscription, ""
+        if it already existed, or None if the folder or channel is gone.
+
+        Ada's own method doesn't return the URL; looking it up afterwards
+        would take an extra request per folder.
+        """
+        from ada.exceptions import AdaNotFoundError
+
+        api = self.remote.api
+        response = api.post_raw(f"events/channels/{self.channel_id}/subscriptions/inotify",
+                                json={"path": self.remote.full(rel),
+                                      "flags": CHANGE_EVENTS})
+        if response.status_code == 409:
+            return ""
+        try:
+            if response.status_code >= 400:
+                api._handle_response(response)  # raises the matching Ada exception
+        except AdaNotFoundError:
+            # The folder was just removed (its parent gets an event),
+            # or the channel expired (run() will replace it).
+            logger.debug("Not found when subscribing to '%s'.", rel)
+            return None
+        except Exception as exc:
+            raise EventsUnavailable(
+                f"could not subscribe to events for '{rel or '/'}': {exc}") from exc
+        return response.headers.get("location", "")
 
     def _unsubscribe(self, url: str) -> None:
         api = self.remote.api
-        if url.startswith(api.base_url):
+        if not url.startswith(api.base_url):
+            return
+        try:
             api.delete(url[len(api.base_url):].lstrip("/"))
+        except Exception as exc:
+            logger.debug("Could not remove subscription %s: %s", url, exc)
 
     def ensure(self, dirs: set[str], remove: bool = True) -> None:
         """Subscribe to new directories, unsubscribe from removed ones."""
-        from ada.exceptions import AdaNotFoundError
-
+        workers = self.remote.concurrency
         with self._lock:
-            for rel in sorted(set(self.subscribed) - dirs) if remove else ():
-                url = self.subscribed.pop(rel)
-                self.sub_paths = {k: v for k, v in self.sub_paths.items() if v != rel}
-                try:
-                    if url:
-                        self._unsubscribe(url)
-                except Exception as exc:
-                    logger.debug("Could not remove subscription for '%s': %s", rel, exc)
+            gone = set(self.subscribed) - dirs if remove else set()
+            if gone:
+                urls = [self.subscribed.pop(rel) for rel in gone]
+                for sub_id, rel in list(self.sub_paths.items()):
+                    if rel in gone:
+                        self.sub_paths.pop(sub_id, None)
+                parallel_map(self._unsubscribe, [u for u in urls if u], workers)
+
             new = sorted(dirs - set(self.subscribed))
-            for rel in new:
-                try:
-                    self.service._add_subscription(self.channel_id, self.remote.full(rel))
-                except AdaNotFoundError:
-                    # The folder was just removed (its parent gets an event),
-                    # or the channel expired (run() will replace it).
-                    logger.debug("Not found when subscribing to '%s'.", rel)
+            incomplete = False
+            for rel, url in zip(new, parallel_map(self._subscribe, new, workers)):
+                if url is None:
                     continue
-                except Exception as exc:
-                    raise EventsUnavailable(
-                        f"could not subscribe to events for '{rel or '/'}' "
-                        f"({len(self.subscribed)} folders subscribed so far): {exc}"
-                    ) from exc
-                self.subscribed[rel] = ""
+                if url:
+                    self._add(rel, url)
+                else:
+                    self.subscribed[rel] = ""
+                    incomplete = True
                 # List it once more: files may have appeared before we subscribed.
                 self.out.put(rel)
-            if new:
+            if incomplete:
                 try:
                     self._load_existing()
                 except Exception as exc:
@@ -241,15 +279,13 @@ class RemoteEvents(threading.Thread):
             mask = ev.get("mask") or []
         else:
             return
+        if not set(mask) & {*CHANGE_EVENTS, "IN_Q_OVERFLOW"}:
+            return
         sub = ev.get("subscription", "")
-        sub_id = sub.rstrip("/").rsplit("/", 1)[-1]
+        sub_id = self._sub_id(sub)
         rel = self.sub_paths.get(sub_id)
         if rel is None:
-            try:
-                path = (self.remote.api.get_absolute(sub) or {}).get("path", "")
-                rel = self._rel(path)
-            except Exception:
-                rel = None
+            rel = self._look_up(sub)
             if rel is None:
                 self.out.put(FULL)
                 return

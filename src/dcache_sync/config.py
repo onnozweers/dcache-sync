@@ -53,6 +53,10 @@ class Config:
     #: at least 20). Override once with ``dcache-sync sync --allow-mass-delete``.
     max_delete_fraction: float = 0.3
 
+    #: Number of dCache API requests to send at the same time, for listing
+    #: directories and subscribing to events. (Transfers are one at a time.)
+    api_concurrency: int = 8
+
     #: Use dCache storage events to notice remote changes.
     use_events: bool = True
     #: Full remote scan interval in seconds when events are not available.

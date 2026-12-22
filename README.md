@@ -105,9 +105,13 @@ On a test server running a `master` snapshot, December 2026, with a netrc
 login:
 
 * A directory listing includes the checksums of all children.
-* Subscribing with only `{"path": ...}` gives create and delete events,
-  enough to follow changes within seconds. (Move events were not looked at
-  separately.)
+* Changes in dCache arrive within seconds. The subscription must say which
+  events it wants (`flags`): by default dCache also reports reading, and
+  dcache-sync's own listings would then trigger new listings forever.
+* A tree of 2000 folders: one channel can hold a subscription for each. A full
+  scan takes about 10 s and subscribing 23 s, with 8 requests at a time
+  (`api_concurrency` in `config.json`). `watch` scans twice when it starts, so
+  it takes about 45 s to settle. After that it only lists folders that change.
 * A file that is still being uploaded has no checksum and locality `NONE`,
   so it is left alone.
 * A channel expires 300 s after the last client disconnects (default; the
@@ -117,7 +121,7 @@ login:
 
 Still to check:
 
-1. The maximum number of subscriptions per channel (large folder trees).
+1. Trees with many more than 2000 folders, or with very many files.
 2. A real laptop sleep. Only a deleted channel was tried.
 3. Files that are only on tape, and other logins than netrc.
 
@@ -146,8 +150,8 @@ about adding event commands.
    its use of `client._api` for scanning. For checksums alone,
    [PR #116](https://github.com/sara-nl/dcache-pyclient/pull/116) does this.
 5. **Events are not public yet** (`AdaClient` has no event methods).
-   dcache-sync uses `_state`, `_add_subscription` and
-   `_stream_events`. `_add_subscription` also doesn't return the
+   dcache-sync uses `_state` and `_stream_events`, and creates channels and
+   subscriptions itself. `_add_subscription` also doesn't return the
    subscription URL, which is needed to map events to directories.
 6. **Per-file overhead in `upload`/`download`.** Each call does several
    namespace lookups and discovers the WebDAV door again. An option to
@@ -160,7 +164,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 33 tests, no network
+.venv/bin/pytest           # 39 tests, no network
 ```
 
 Layout: `planner.py` (pure three-way logic), `executor.py` (careful
