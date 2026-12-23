@@ -117,6 +117,10 @@ crash. Several computers can sync with the same dCache folder.
   optimistic when many small files are still to come.
 * A transfer is broken off when the server sends nothing for 15 minutes
   (`stall_timeout` in `config.json`), and then tried again. After an upload, large files get extra time, in case the pool reads the file again.
+* After `kill -9` or a power failure, the next `sync` or `watch` removes its own
+  unfinished temporary files, in dCache (`.dcache-sync-up-*`) and locally. Those
+  of other computers are left alone; if such a computer never comes back,
+  remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
 * No tray icon or installers yet. The engine has no GUI dependencies, so
   a `pystray` front end and PyInstaller builds can be added on top.
@@ -147,6 +151,8 @@ login:
   work again afterwards. (Tried with a local proxy that was closed for some
   seconds. An outage of hours, 503, full storage and a login page were only
   tried with stand-ins.)
+* After `kill -9` during uploads, dCache itself removes the partial files within
+  3 seconds. Starting `sync` again at once also works.
 * dCache computes checksums while it receives a file: after 300 MB it answered
   within 0.6 s. A pool can be set to read the file again
   (`csm set policy -onwrite=on`), which takes longer.
@@ -215,7 +221,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 89 tests, no network
+.venv/bin/pytest           # 94 tests, no network
 ```
 
 Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

@@ -16,7 +16,7 @@ from dcache_sync.models import Snapshot
 from dcache_sync.outage import Outage
 from dcache_sync.planner import Plan, Skip, plan
 from dcache_sync.remote import Remote
-from dcache_sync.state import State
+from dcache_sync.state import State, Uploads
 
 logger = logging.getLogger("dcache_sync.sync")
 
@@ -67,6 +67,7 @@ class Syncer:
         self.remote = remote
         self.remote.ignore = self.ignore
         self.state = state or State(root / META_DIR / "state.db")
+        self.remote.uploads = Uploads(self.state)
         self.remote_snap: Optional[Snapshot] = None
         #: When to try failed actions again within a round (None: the default).
         self.retry_delays: Optional[tuple[float, ...]] = None
@@ -139,8 +140,11 @@ class Syncer:
         p, _ = self.make_plan(full_remote_scan=full_remote_scan)
         if dry_run:
             return RoundResult(p, None)
-        for tmp in list(self.remote.leftovers):
+        # Nothing is being transferred now, so these are from a transfer that
+        # couldn't clean up: dCache went away, or we were killed.
+        for tmp in self.remote.uploads:
             self.remote.clean_up(tmp)
+        self.local.clear_tmp()
         self._report_skipped(p.skipped)
         if not allow_mass_delete:
             self.check_limits(p)

@@ -4,12 +4,14 @@ Kept in SQLite in ``<local root>/.dcache-sync/state.db``. Each completed
 action is committed on its own, so after a crash or a lost connection
 the next round simply continues from what was actually done.
 
-There are two tables:
+The main tables:
 
 * ``base``: one row per synced path (the "base" of the three-way
   comparison between local, remote and last-known state).
 * ``local_cache``: checksums of local files, keyed on size, mtime and
   inode, so unchanged files don't have to be read again at every scan.
+* ``uploads``: temporary files in dCache that we have to remove, unless they
+  are moved into place.
 """
 
 from __future__ import annotations
@@ -39,6 +41,9 @@ CREATE TABLE IF NOT EXISTS local_cache (
     adler32 TEXT,
     md5 TEXT
 );
+CREATE TABLE IF NOT EXISTS uploads (
+    path TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -53,6 +58,18 @@ def _locked(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return wrapper
+
+
+class Uploads:
+    """The temporary uploads, as a set that survives a crash."""
+
+    def __init__(self, state: "State") -> None:
+        self.add = state.add_upload
+        self.discard = state.drop_upload
+        self._all = state.uploads
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._all())
 
 
 class State:
@@ -141,6 +158,22 @@ class State:
         ]
         with self._db:
             self._db.executemany("DELETE FROM local_cache WHERE path = ?", [(p,) for p in stale])
+
+    # ---- temporary uploads ----
+
+    @_locked
+    def uploads(self) -> list[str]:
+        return [p for (p,) in self._db.execute("SELECT path FROM uploads")]
+
+    @_locked
+    def add_upload(self, path: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO uploads VALUES (?)", (path,))
+        self._db.commit()
+
+    @_locked
+    def drop_upload(self, path: str) -> None:
+        self._db.execute("DELETE FROM uploads WHERE path = ?", (path,))
+        self._db.commit()
 
     # ---- meta ----
 

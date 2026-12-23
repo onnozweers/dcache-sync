@@ -217,9 +217,12 @@ def test_dcache_goes_away_during_transfers(tmp_path, transfers):
         remote.down = None
     clock.on_sleep = back
     result = syncer.run_until_done(make_outage(remote, clock))
-    assert not result.report.errors and syncer.changes in (30, 31)
+    # A file that was just moved into place when dCache went away is not
+    # uploaded again, and not counted.
+    assert not result.report.errors and 30 - transfers < syncer.changes <= 31
     assert sorted(remote.files) == sorted(f"{i}.txt" for i in range(30))
     assert remote.read("0.txt") == b"changed on the way"
+    assert not list(remote.uploads) and not syncer.round().plan.work
 
 
 def test_an_outage_is_never_seen_as_deleted(tmp_path):

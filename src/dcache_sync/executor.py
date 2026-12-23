@@ -268,6 +268,7 @@ class Executor:
                     raise Changed(f"'{a.path}' changed in dCache during the sync")
                 self.remote.delete(a.path)
             self.remote.move(tmp, a.path)
+            self.remote.uploads.discard(tmp)
         except BaseException:
             self.remote.clean_up(tmp)
             raise

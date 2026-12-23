@@ -25,6 +25,7 @@ from dcache_sync.errors import Kind, ServerUnavailable, classify
 from dcache_sync.models import Entry, Snapshot, parent_of
 
 if TYPE_CHECKING:
+    from dcache_sync.state import Uploads
     from ada import AdaClient
 
 logger = logging.getLogger("dcache_sync.remote")
@@ -63,8 +64,9 @@ class Remote(ABC):
     on_transfer: Optional[Callable[[int], None]] = None
 
     def __init__(self) -> None:
-        #: Temporary files in dCache that we couldn't remove yet.
-        self.leftovers: set[str] = set()
+        #: Our temporary files in dCache: being uploaded now, or still to be
+        #: removed. (Syncer replaces this by a set that is kept on disk.)
+        self.uploads: "set[str] | Uploads" = set()
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -226,6 +228,7 @@ class Remote(ABC):
         p = PurePosixPath(rel)
         tmp = str(p.with_name(f"{TMP_PREFIX}{uuid.uuid4().hex[:12]}-{p.name}"))
         try:
+            self.uploads.add(tmp)  # first, in case we are killed
             self.put(local_path, tmp)
         except BaseException:
             # dCache normally removes a failed upload itself, but not always.
@@ -234,14 +237,14 @@ class Remote(ABC):
         return tmp
 
     def clean_up(self, tmp: str) -> None:
-        """Remove a temporary upload if it is there; if that fails, remember
-        it for the next round."""
+        """Remove a temporary upload if it is there. If that fails, it is
+        tried again in the next round."""
         try:
             if self.stat(tmp) is not None:
                 self.discard(tmp)
-            self.leftovers.discard(tmp)
+                logger.info("Removed unfinished upload '%s' in dCache.", tmp)
+            self.uploads.discard(tmp)
         except Exception as exc:
-            self.leftovers.add(tmp)
             logger.info("Could not remove temporary upload '%s' yet: %s", tmp, exc)
 
 

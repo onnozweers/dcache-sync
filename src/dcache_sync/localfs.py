@@ -23,6 +23,9 @@ from dcache_sync.state import State
 
 logger = logging.getLogger("dcache_sync.local")
 
+#: Downloads in progress have names that end with this.
+PART_SUFFIX = ".dcache-sync-part"
+
 #: True on file systems that usually ignore case (macOS, Windows).
 CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
 
@@ -174,7 +177,16 @@ class LocalFS:
 
     def new_tmp_path(self) -> Path:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
-        return self.tmp_dir / f"{uuid.uuid4().hex}.dcache-sync-part"
+        return self.tmp_dir / f"{uuid.uuid4().hex}{PART_SUFFIX}"
+
+    def clear_tmp(self) -> None:
+        """Remove downloads that were never finished, e.g. after a crash."""
+        for tmp in self.tmp_dir.glob(f"*{PART_SUFFIX}"):
+            try:
+                tmp.unlink()
+                logger.info("Removed unfinished download '%s'.", tmp.name)
+            except OSError as exc:
+                logger.warning("Could not remove unfinished download '%s': %s", tmp, exc)
 
     def install(self, tmp: Path, rel: str, mtime: Optional[float]) -> os.stat_result:
         """Move a downloaded temp file into place, atomically."""
