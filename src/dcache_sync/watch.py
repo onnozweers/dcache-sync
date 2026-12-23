@@ -23,9 +23,12 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from dcache_sync.config import META_DIR
+from dcache_sync.errors import Kind, classify
+from dcache_sync.outage import Outage
+from dcache_sync.planner import UNAVAILABLE
 from dcache_sync.remote import AdaRemote, parallel_map
 from dcache_sync.sync import MassDeleteError, Syncer
 
@@ -63,7 +66,7 @@ class RemoteEvents(threading.Thread):
         self.subscribed: dict[str, str] = {}      # relative dir -> subscription URL
         self.sub_paths: dict[str, str] = {}       # subscription id -> relative dir
         self.stop_event = threading.Event()
-        self.healthy = False
+        self._told = False                        # logged that the stream broke
         self._lock = threading.Lock()
 
     # ---- subscriptions ----
@@ -234,9 +237,10 @@ class RemoteEvents(threading.Thread):
         backoff = 5
         last_id = None
         while not self.stop_event.is_set():
+            started = time.monotonic()
             try:
                 for ev in self.service._stream_events(self.channel_id, last_id, timeout=300):
-                    self.healthy = True
+                    self._told = False
                     backoff = 5
                     last_id = ev.get("id") or last_id
                     self._on_event(ev)
@@ -260,9 +264,15 @@ class RemoteEvents(threading.Thread):
                     backoff = min(backoff * 2, 300)
                 self.out.put(FULL)  # we may have missed events
             except Exception as exc:
-                self.healthy = False
-                logger.warning("dCache event stream interrupted (%s); reconnecting in %ds.",
-                               exc, backoff)
+                if self.stop_event.is_set():
+                    return
+                if time.monotonic() - started > 60:  # it did work for a while
+                    self._told, backoff = False, 5
+                # Once is enough: the watcher reports it if dCache is gone.
+                logger.log(logging.DEBUG if self._told else logging.INFO,
+                           "dCache event stream interrupted (%s); reconnecting in %ds.",
+                           exc, backoff)
+                self._told = True
                 self.out.put(FULL)  # we may have missed events
                 self.stop_event.wait(backoff)
                 backoff = min(backoff * 2, 300)
@@ -326,116 +336,153 @@ class LocalEvents:
 
 
 class Watcher:
+    #: Seconds to wait before trying again: when the credentials are rejected
+    #: (after maintenance, logging in may work later than the rest), and when
+    #: there is no space left.
+    AUTH_DELAY = 300
+    FULL_DELAY = 900
+    #: Don't hold up other changes for long because of a file that fails; it is
+    #: tried again in a next round, after ``poll_interval``.
+    RETRY_DELAYS = (10,)
+    #: Look at the clock this often, to notice that the computer has slept.
+    TICK = 30
+    #: Seconds before trying to use events again: at first, and at most.
+    EVENTS_DELAY = (60, 3600)
+
     def __init__(self, syncer: Syncer) -> None:
         self.syncer = syncer
         self.config = syncer.config
+        syncer.retry_delays = self.RETRY_DELAYS
         self.queue: queue.Queue = queue.Queue()
         self.events: Optional[RemoteEvents] = None
         self.local_events: Optional[LocalEvents] = None
         self.stopping = threading.Event()
+        self.outage = Outage(syncer.remote.is_online, stop=self.stopping,
+                             wake=self._changed_locally)
+        self._events_delay = self.EVENTS_DELAY[0]
+        self._events_next = 0.0
+        self._events_told = False
+        self._retry_soon = False
 
     def stop(self) -> None:
         self.stopping.set()
         self.queue.put(LOCAL)
 
+    def _take_all(self) -> list[str]:
+        items = []
+        while not self.queue.empty():
+            items.append(self.queue.get_nowait())
+        return items
+
+    def _changed_locally(self) -> bool:
+        """During an outage: someone is working here, so try again now. The
+        queue can be emptied, because a full round follows anyway."""
+        return LOCAL in self._take_all()
+
     def _remote_dirs(self) -> set[str]:
         snap = self.syncer.remote_snap
         return {p for p, e in snap.entries.items() if e.is_dir} | {""}
 
-    def _round(self, full: bool) -> None:
-        try:
-            result = self.syncer.round(full_remote_scan=full)
-            work = len(result.report.done) - len(result.plan.of("record", "drop"))
-            if work or result.report.errors:
-                logger.info("Sync round: %d change(s), %d error(s), %d postponed.",
-                            work, len(result.report.errors), len(result.report.retry))
-            if result.report.retry:
-                self.queue.put(LOCAL)  # try again soon
-        except MassDeleteError as exc:
-            logger.error("%s", exc)
-        except Exception as exc:
-            if type(exc).__name__ in ("AdaTokenExpiredError", "AdaAuthenticationError"):
-                logger.error("dCache refused the credentials: %s", exc)
-            else:
-                logger.error("Sync round failed: %s", exc)
+    # ---- rounds ----
 
-    def _start_events(self) -> None:
+    def _round(self, full: bool, dirty: Iterable[str] = ()) -> None:
+        """Sync once. If dCache is not available, wait until it is."""
+        while not self.stopping.is_set():
+            before = self.syncer.changes
+            try:
+                if dirty and not full:
+                    self.syncer.refresh_remote(dirty)
+                result = self.syncer.round(full_remote_scan=full)
+            except MassDeleteError as exc:
+                logger.error("%s", exc)
+                return
+            except Exception as exc:
+                if self.syncer.changes > before:
+                    self._works_again()
+                if not self._wait_after(exc):
+                    return
+                full = True  # anything may have changed meanwhile
+                continue
+            self._works_again()
+            report = result.report
+            work = len(report.done) - len(result.plan.of("record", "drop"))
+            if work or report.errors:
+                logger.info("Sync round: %d change(s), %d error(s), %d postponed.",
+                            work, len(report.errors), len(report.retry))
+            if report.retry:
+                self.queue.put(LOCAL)  # try again soon
+            self._retry_soon = bool(report.errors) or any(
+                skip.reason == UNAVAILABLE for skip in result.plan.skipped)
+            return
+
+    def _works_again(self) -> None:
+        if self.outage.over():
+            self._restart_events()
+
+    def _wait_after(self, exc: Exception) -> bool:
+        """Wait until it makes sense to try again. False: don't."""
+        kind = classify(exc)
+        if kind in (Kind.OFFLINE, Kind.TEMPORARY):
+            return self.outage.wait(f"dCache is not available ({exc}).")
+        if kind is Kind.AUTH:
+            return self.outage.wait(f"dCache refused the credentials: {exc}", "auth",
+                                    self.AUTH_DELAY)
+        if kind is Kind.FULL:
+            return self.outage.wait(f"{exc}", "full", self.FULL_DELAY)
+        logger.error("Sync round failed: %s", exc)
+        return False
+
+    # ---- events ----
+
+    def _restart_events(self) -> None:
+        """After an outage or sleep, the event stream may be waiting for data
+        on a connection that no longer exists."""
+        if self.events is not None:
+            self.events.stop()
+            self.events = None
+        self._events_delay = self.EVENTS_DELAY[0]
+        self._events_next = 0.0
+
+    def _update_events(self) -> None:
+        """Follow the right folders. If events don't work, scan instead, and
+        try now and then if they work again."""
         if not (self.config.use_events and isinstance(self.syncer.remote, AdaRemote)):
-            logger.info("Not using dCache events; scanning every %ds.", self.config.poll_interval)
+            return
+        if self.syncer.remote_snap is None:
             return
         try:
-            self.events = RemoteEvents(self.syncer.remote, self.syncer.root, self.queue)
-            self.events.start_channel(self._remote_dirs())
-            self.events.start()
-            logger.info("Following dCache events for %d folder(s).", len(self.events.subscribed))
+            if self.events is not None:
+                if not self.events.is_alive():
+                    raise EventsUnavailable("the event stream stopped")
+                self.events.ensure(self._remote_dirs())
+            elif time.monotonic() >= self._events_next:
+                events = RemoteEvents(self.syncer.remote, self.syncer.root, self.queue)
+                events.start_channel(self._remote_dirs())
+                events.start()
+                self.events = events
+                self._events_told = False
+                self._events_delay = self.EVENTS_DELAY[0]
+                logger.info("Following dCache events for %d folder(s).", len(events.subscribed))
         except EventsUnavailable as exc:
-            self.events = None
-            logger.warning(
-                "dCache events are not available (%s). Falling back to a full scan of "
-                "the dCache folder every %d seconds; changes in dCache will show up "
+            if self.events is not None:
+                self.events.stop()
+                self.events = None
+            self._events_next = time.monotonic() + self._events_delay
+            self._events_delay = min(self._events_delay * 2, self.EVENTS_DELAY[1])
+            logger.log(
+                logging.DEBUG if self._events_told else logging.WARNING,
+                "dCache events are not available (%s). Until they are, the whole dCache "
+                "folder is scanned every %d seconds; changes in dCache will show up "
                 "with that delay.", exc, self.config.poll_interval)
+            self._events_told = True
+
+    # ---- main loop ----
 
     def run(self) -> None:
-        self._round(full=True)
+        if not self.config.use_events:
+            logger.info("Not using dCache events; scanning every %ds.", self.config.poll_interval)
         try:
-            self.local_events = LocalEvents(self.syncer.root, self.queue)
-            self.local_events.start()
-            local_poll = None
-        except ImportError:
-            logger.info("watchdog is not installed; scanning the local folder every 30s.")
-            local_poll = 30.0
-        self._start_events()
-
-        interval = self.config.full_scan_interval if self.events else self.config.poll_interval
-        next_full = time.monotonic() + interval
-        next_local = time.monotonic() + (local_poll or 1e18)
-        try:
-            while not self.stopping.is_set():
-                timeout = max(0.0, min(next_full, next_local) - time.monotonic())
-                dirty, full, local = set(), False, False
-                try:
-                    item = self.queue.get(timeout=timeout)
-                    # Let a burst of changes settle, then take everything at once.
-                    self.stopping.wait(self.config.debounce)
-                    if self.stopping.is_set():
-                        break
-                    items = [item]
-                    while not self.queue.empty():
-                        items.append(self.queue.get_nowait())
-                except queue.Empty:
-                    items = []
-                for item in items:
-                    if item == FULL:
-                        full = True
-                    elif item == LOCAL:
-                        local = True
-                    else:
-                        dirty.add(item)
-                now = time.monotonic()
-                if now >= next_full:
-                    full = True
-                if now >= next_local:
-                    local, next_local = True, now + local_poll
-                if self.events and not self.events.healthy and self.events.is_alive() is False:
-                    full = True
-                if full:
-                    next_full = now + interval
-                    self._round(full=True)
-                elif dirty or local:
-                    if dirty:
-                        self.syncer.refresh_remote(dirty)
-                    self._round(full=False)
-                else:
-                    continue
-                if self.events:
-                    try:
-                        self.events.ensure(self._remote_dirs())
-                    except EventsUnavailable as exc:
-                        logger.warning("%s; falling back to scanning every %ds.",
-                                       exc, self.config.poll_interval)
-                        self.events.stop()
-                        self.events = None
-                        interval = self.config.poll_interval
+            self._run()
         except KeyboardInterrupt:
             logger.info("Stopping.")
         finally:
@@ -443,3 +490,51 @@ class Watcher:
                 self.local_events.stop()
             if self.events:
                 self.events.stop()
+
+    def _run(self) -> None:
+        # Start this first, so that no change is missed during the first round.
+        try:
+            self.local_events = LocalEvents(self.syncer.root, self.queue)
+            self.local_events.start()
+            local_poll = None
+        except ImportError:
+            logger.info("watchdog is not installed; scanning the local folder every 30s.")
+            local_poll = 30.0
+        self._round(full=True)
+        self._update_events()
+
+        last_full = last_local = time.monotonic()
+        wall = time.time()
+        while not self.stopping.is_set():
+            soon = self._retry_soon or not self.events
+            next_full = last_full + (self.config.poll_interval if soon
+                                     else self.config.full_scan_interval)
+            next_local = last_local + local_poll if local_poll else next_full
+            timeout = min(self.TICK, max(0.0, min(next_full, next_local) - time.monotonic()))
+            try:
+                items = [self.queue.get(timeout=timeout)]
+                # Let a burst of changes settle, then take everything at once.
+                self.stopping.wait(self.config.debounce)
+                if self.stopping.is_set():
+                    break
+                items += self._take_all()
+            except queue.Empty:
+                items = []
+            now = time.monotonic()
+            full = FULL in items or now >= next_full
+            local = LOCAL in items or now >= next_local
+            dirty = set(items) - {FULL, LOCAL}
+
+            if time.time() - wall > self.TICK + self.config.debounce + 30:
+                logger.info("The computer has slept; looking for changes.")
+                full = True
+                self._restart_events()
+            if full or local or dirty:
+                self._round(full, dirty)
+                last_local = time.monotonic()
+                if full:
+                    last_full = last_local
+                self._update_events()
+            elif self.events is None or not self.events.is_alive():
+                self._update_events()
+            wall = time.time()

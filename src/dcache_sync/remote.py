@@ -21,6 +21,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from dcache_sync.checksum import DCACHE_NAMES
+from dcache_sync.errors import Kind, ServerUnavailable, classify
 from dcache_sync.models import Entry, Snapshot, parent_of
 
 if TYPE_CHECKING:
@@ -60,6 +61,10 @@ class Remote(ABC):
     #: Called with the number of bytes, for each piece of a file that is
     #: sent or received, in the thread that called put() or get().
     on_transfer: Optional[Callable[[int], None]] = None
+
+    def __init__(self) -> None:
+        #: Temporary files in dCache that we couldn't remove yet.
+        self.leftovers: set[str] = set()
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -101,6 +106,18 @@ class Remote(ABC):
 
     def check_auth(self) -> None:
         """Fail early if the credentials have expired."""
+
+    def is_online(self) -> bool:
+        """Whether dCache answers. (Rejecting us is also an answer.)"""
+        try:
+            self.probe()
+        except Exception as exc:
+            return classify(exc) not in (Kind.OFFLINE, Kind.TEMPORARY)
+        return True
+
+    def probe(self) -> None:
+        """A small request, to see if dCache answers."""
+        self.stat("")
 
     # ---- built on the primitives ----
 
@@ -146,10 +163,13 @@ class Remote(ABC):
 
     def _try_list(self, d: str) -> "list[Entry] | Exception":
         """List a directory; return an error instead of raising it, so that
-        one directory that fails doesn't stop the others."""
+        one directory that fails doesn't stop the others. Unless dCache is
+        gone: then the others will fail too."""
         try:
             return self.list_dir(d)
         except Exception as exc:
+            if classify(exc) is Kind.OFFLINE and not self.is_online():
+                raise ServerUnavailable(str(exc) or type(exc).__name__) from exc
             return exc
 
     def _update(
@@ -209,14 +229,20 @@ class Remote(ABC):
             self.put(local_path, tmp)
         except BaseException:
             # dCache normally removes a failed upload itself, but not always.
-            try:
-                if self.stat(tmp) is not None:
-                    self.discard(tmp)
-            except Exception as exc:
-                logger.warning("Could not check for or remove the failed upload '%s' "
-                               "in dCache: %s", tmp, exc)
+            self.clean_up(tmp)
             raise
         return tmp
+
+    def clean_up(self, tmp: str) -> None:
+        """Remove a temporary upload if it is there; if that fails, remember
+        it for the next round."""
+        try:
+            if self.stat(tmp) is not None:
+                self.discard(tmp)
+            self.leftovers.discard(tmp)
+        except Exception as exc:
+            self.leftovers.add(tmp)
+            logger.info("Could not remove temporary upload '%s' yet: %s", tmp, exc)
 
 
 class AdaRemote(Remote):
@@ -232,6 +258,7 @@ class AdaRemote(Remote):
         concurrency: int = 8,
         stall_timeout: float = 900,
     ) -> None:
+        super().__init__()
         self.client = client
         self.api = client._api  # Ada's REST client; see README, "Wishes for Ada"
         self.root = "/" + root.strip("/")
@@ -249,14 +276,25 @@ class AdaRemote(Remote):
     def full(self, rel: str) -> str:
         return f"{self.root}/{rel}" if rel else self.root
 
-    def _namespace(self, rel: str, **params: str):
+    def _namespace(self, rel: str, timeout: Optional[float] = None, **params: str):
         from ada.exceptions import AdaNotFoundError
         from ada.utils import encode_path
 
+        extra = {} if timeout is None else {"timeout": timeout}
         try:
-            return self.api.get(f"namespace/{encode_path(self.full(rel))}", params=params)
+            data = self.api.get(f"namespace/{encode_path(self.full(rel))}", params=params, **extra)
         except AdaNotFoundError:
             raise RemoteNotFound(rel) from None
+        if not isinstance(data, dict):
+            # E.g. the login page of the wifi in a hotel or train.
+            raise ServerUnavailable("got an answer that is not from dCache")
+        return data
+
+    def probe(self) -> None:
+        try:
+            self._namespace("", timeout=15)
+        except RemoteNotFound:
+            pass  # an answer, too; the scan will complain
 
     @staticmethod
     def _entry(rel: str, data: dict) -> Entry:
@@ -267,6 +305,7 @@ class AdaRemote(Remote):
             if alg and c.get("value"):
                 sums[alg] = str(c["value"]).lower()
         locality = data.get("fileLocality") or ""
+        online = is_dir or not locality or "ONLINE" in locality
         mtime = data.get("mtime")
         return Entry(
             path=rel,
@@ -275,7 +314,8 @@ class AdaRemote(Remote):
             checksums=sums,
             mtime=mtime / 1000 if isinstance(mtime, (int, float)) else None,
             fileid=data.get("pnfsId"),
-            online=is_dir or not locality or "ONLINE" in locality,
+            online=online,
+            unavailable=not online and "NEARLINE" not in locality,
         )
 
     def webdav(self):
@@ -283,7 +323,11 @@ class AdaRemote(Remote):
             if self._webdav is None:
                 from ada.webdav import WebdavClient, discover_webdav_door
 
-                door = self._door or discover_webdav_door(self.api, self.api.auth)
+                try:
+                    door = self._door or discover_webdav_door(self.api, self.api.auth)
+                except Exception:
+                    self.probe()  # Ada doesn't say it if the network is the cause
+                    raise
                 logger.info("Using WebDAV door %s", door)
                 self._webdav = WebdavClient(door=door, auth=self.api.auth,
                                             verify=self.api.verify)
@@ -348,6 +392,9 @@ class AdaRemote(Remote):
                 self.inner.close()
 
         client._transport = Transport(client._transport)
+        # With a proxy (HTTPS_PROXY), httpx uses other transports.
+        client._mounts = {pattern: None if t is None else Transport(t)
+                          for pattern, t in client._mounts.items()}
 
     # ---- primitives ----
 

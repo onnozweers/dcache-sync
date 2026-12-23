@@ -18,6 +18,7 @@ _ids = itertools.count(1)
 
 class FakeRemote(Remote):
     def __init__(self, algorithms=("adler32",)) -> None:
+        super().__init__()
         self.files: dict[str, dict] = {}
         self.dirs: set[str] = {""}
         self.algorithms = algorithms

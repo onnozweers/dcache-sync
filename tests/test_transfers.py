@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+import dcache_sync.executor as executor
 from dcache_sync.config import Config
 from dcache_sync.sync import Syncer
 
@@ -80,7 +81,8 @@ def test_transfers_are_parallel_but_bounded(tmp_path, transfers):
         assert not s.round().plan.work
 
 
-def test_one_failed_upload_does_not_stop_the_others(tmp_path):
+def test_one_failed_upload_does_not_stop_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "RETRY_DELAYS", (0.01, 0.01))
     remote = SlowRemote()
     a, s = make(tmp_path, "a", remote, 4)
     fill(a)
@@ -114,8 +116,6 @@ def test_rejected_credentials_stop_the_round(tmp_path):
 
 
 def test_ctrl_c_breaks_off_transfers_and_cleans_up(tmp_path, monkeypatch):
-    import dcache_sync.executor as executor
-
     remote = SlowRemote()
     a, s = make(tmp_path, "a", remote, 2)
     fill(a)

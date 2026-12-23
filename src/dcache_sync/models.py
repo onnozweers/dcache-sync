@@ -32,6 +32,9 @@ class Entry:
     #: Remote only: False if the file is only on tape (NEARLINE) or
     #: unavailable, so it cannot be downloaded without staging.
     online: bool = True
+    #: Remote only: not online, but not on tape either, e.g. because its pool
+    #: is down.
+    unavailable: bool = False
     #: Local only: modification time in nanoseconds, used to detect
     #: changes cheaply without recomputing checksums.
     mtime_ns: Optional[int] = None

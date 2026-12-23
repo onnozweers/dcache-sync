@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from dcache_sync.config import META_DIR, Config
+from dcache_sync.errors import Kind, ServerUnavailable, classify
 from dcache_sync.executor import Executor, Report
 from dcache_sync.localfs import CASE_INSENSITIVE, Ignore, LocalFS, name_problem
 from dcache_sync.models import Snapshot
+from dcache_sync.outage import Outage
 from dcache_sync.planner import Plan, Skip, plan
 from dcache_sync.remote import Remote
 from dcache_sync.state import State
@@ -42,6 +45,17 @@ class RoundResult:
     report: Optional[Report]
 
 
+@contextmanager
+def _asking_dcache() -> Iterator[None]:
+    """Turn errors that mean "try again later" into ServerUnavailable."""
+    try:
+        yield
+    except Exception as exc:
+        if classify(exc) in (Kind.OFFLINE, Kind.TEMPORARY):
+            raise ServerUnavailable(str(exc) or type(exc).__name__) from exc
+        raise
+
+
 class Syncer:
     def __init__(self, root: Path, config: Config, remote: Remote,
                  state: Optional[State] = None) -> None:
@@ -54,6 +68,10 @@ class Syncer:
         self.remote.ignore = self.ignore
         self.state = state or State(root / META_DIR / "state.db")
         self.remote_snap: Optional[Snapshot] = None
+        #: When to try failed actions again within a round (None: the default).
+        self.retry_delays: Optional[tuple[float, ...]] = None
+        #: Number of changes synced so far, in all rounds.
+        self.changes = 0
         self._reported: dict[str, str] = {}  # skipped path -> reason, as last logged
 
     # ---- remote snapshot cache (for watch mode) ----
@@ -66,7 +84,8 @@ class Syncer:
         if self.remote_snap is None:
             self.scan_remote()
         else:
-            self.remote.refresh(self.remote_snap, dirs)
+            with _asking_dcache():
+                self.remote.refresh(self.remote_snap, dirs)
 
     # ---- one round ----
 
@@ -93,16 +112,47 @@ class Syncer:
 
     def round(self, dry_run: bool = False, allow_mass_delete: bool = False,
               full_remote_scan: bool = True) -> RoundResult:
+        """Scan, plan and carry out. Raises ServerUnavailable if dCache can't
+        be reached (any more); the next round continues with what's left."""
+        with _asking_dcache():
+            return self._round(dry_run, allow_mass_delete, full_remote_scan)
+
+    def run_until_done(self, outage: Outage, allow_mass_delete: bool = False) -> RoundResult:
+        """One complete round. If dCache goes away, wait for it and go on, for
+        as long as ``outage`` allows. Everything is scanned again then,
+        because anything may have changed meanwhile."""
+        while True:
+            before = self.changes
+            try:
+                result = self.round(allow_mass_delete=allow_mass_delete)
+                outage.over()
+                return result
+            except ServerUnavailable as exc:
+                if self.changes > before:
+                    outage.over()
+                if not outage.wait(f"dCache is not available ({exc})."):
+                    raise
+
+    def _round(self, dry_run: bool, allow_mass_delete: bool,
+               full_remote_scan: bool) -> RoundResult:
         self.remote.check_auth()
         p, _ = self.make_plan(full_remote_scan=full_remote_scan)
         if dry_run:
             return RoundResult(p, None)
+        for tmp in list(self.remote.leftovers):
+            self.remote.clean_up(tmp)
         self._report_skipped(p.skipped)
         if not allow_mass_delete:
             self.check_limits(p)
-        report = Executor(self.local, self.remote, self.state, self.remote_snap,
-                          transfers=self.config.transfers,
-                          progress_interval=self.config.progress_interval).run(p)
+        executor = Executor(self.local, self.remote, self.state, self.remote_snap,
+                            transfers=self.config.transfers,
+                            progress_interval=self.config.progress_interval,
+                            retry_delays=self.retry_delays)
+        try:
+            report = executor.run(p)
+        finally:
+            self.changes += len([a for a in executor.report.done
+                                 if a.kind not in ("record", "drop")])
         if report.touched_remote_dirs:
             # Our own changes: bring the cached remote view up to date.
             self.remote.refresh(self.remote_snap, report.touched_remote_dirs)

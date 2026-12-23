@@ -61,6 +61,9 @@ class Config:
     #: Give up on a transfer when the server sends nothing for this many
     #: seconds. After an upload, large files get more time.
     stall_timeout: float = 900
+    #: ``sync`` waits at most this many seconds when dCache can't be reached
+    #: (``watch`` waits as long as it takes).
+    max_outage: float = 12 * 3600
     #: Log the progress of long transfers every this many seconds (0: never).
     progress_interval: float = 60
 

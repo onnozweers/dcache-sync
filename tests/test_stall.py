@@ -98,3 +98,10 @@ def test_temporary_files_do_not_go_to_the_trash_folder():
     remote = AdaRemote(SimpleNamespace(_api=api), "/x", trash="/trash")
     remote.discard(".dcache-sync-up-1-f")
     assert deleted == ["namespace/%2Fx%2F.dcache-sync-up-1-f"]
+
+
+def test_a_proxy_does_not_bypass_the_time_limit(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    client = wrapped_client(900)
+    transport = client._transport_for_url(httpx.URL("https://door/f"))
+    assert transport is not client._transport and type(transport) is type(client._transport)

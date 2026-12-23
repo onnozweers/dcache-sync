@@ -17,7 +17,12 @@ from typing import Optional
 
 from dcache_sync import __version__
 from dcache_sync.config import META_DIR, Config
+from dcache_sync.errors import Kind, classify
+from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.planner import Plan
+
+
+SAVED = "What was finished is saved; run it again to continue."
 
 
 def find_root(start: str) -> Path:
@@ -119,24 +124,28 @@ def cmd_status(args) -> int:
 
 
 def cmd_sync(args) -> int:
+    from dcache_sync.errors import StorageFull
+    from dcache_sync.outage import Outage
     from dcache_sync.sync import MassDeleteError
 
-    syncer = make_syncer(find_root(args.folder))
-    try:
-        result = syncer.round(allow_mass_delete=args.allow_mass_delete)
-    except MassDeleteError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    except RuntimeError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    finally:
-        syncer.close()
+    root = find_root(args.folder)
+    with FolderLock(root):
+        syncer = make_syncer(root)
+        try:
+            outage = Outage(syncer.remote.is_online, max_time=syncer.config.max_outage)
+            result = syncer.run_until_done(outage, allow_mass_delete=args.allow_mass_delete)
+        except StorageFull as exc:
+            print(f"{exc}\n{SAVED}", file=sys.stderr)
+            return 2
+        except (MassDeleteError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        finally:
+            syncer.close()
     rep = result.report
     if args.verbose:
         print_skipped(result.plan)
-    changed = [a for a in rep.done if a.kind not in ("record", "drop")]
-    print(f"{len(changed)} change(s) synced"
+    print(f"{syncer.changes} change(s) synced"
           + (f", {len(rep.retry)} postponed to the next round" if rep.retry else "")
           + (f", {len(result.plan.skipped)} skipped" if result.plan.skipped else "")
           + (f", {len(rep.errors)} FAILED" if rep.errors else "") + ".")
@@ -148,11 +157,13 @@ def cmd_sync(args) -> int:
 def cmd_watch(args) -> int:
     from dcache_sync.watch import Watcher
 
-    syncer = make_syncer(find_root(args.folder))
-    try:
-        Watcher(syncer).run()
-    finally:
-        syncer.close()
+    root = find_root(args.folder)
+    with FolderLock(root):
+        syncer = make_syncer(root)
+        try:
+            Watcher(syncer).run()
+        finally:
+            syncer.close()
     return 0
 
 
@@ -209,10 +220,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(exc, file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("Interrupted. What was finished is saved; run it again to continue.",
-              file=sys.stderr)
+        print(f"Interrupted. {SAVED}", file=sys.stderr)
         return 130
+    except AlreadyRunning as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except Exception as exc:
+        if classify(exc) is Kind.OFFLINE and not args.debug:
+            print(f"dCache is not available: {exc}", file=sys.stderr)
+            if args.command == "sync":
+                print(SAVED, file=sys.stderr)
+            return 2
         if type(exc).__module__.startswith("ada"):
             print(f"dCache/ADA error: {exc}", file=sys.stderr)
             return 2

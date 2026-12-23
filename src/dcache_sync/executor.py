@@ -30,6 +30,7 @@ from itertools import groupby
 from typing import Optional
 
 from dcache_sync import checksum as cks
+from dcache_sync.errors import Kind, ServerUnavailable, StorageFull, classify
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
 from dcache_sync.planner import Action, Plan, parents
@@ -41,6 +42,12 @@ logger = logging.getLogger("dcache_sync.sync")
 
 #: Kinds of actions that may run at the same time as others of that kind.
 PARALLEL = ("upload", "download")
+
+#: Try what failed again after these numbers of seconds. Other files go first.
+RETRY_DELAYS = (10, 60, 300)
+#: After this many failures without any success, assume that it's not about
+#: the files, although dCache does answer (e.g. its WebDAV door is down).
+MAX_FAILURES = 10
 
 
 class Changed(Exception):
@@ -56,15 +63,6 @@ class Report:
     touched_remote_dirs: set[str] = field(default_factory=set)
 
 
-def _fatal(exc: Exception) -> bool:
-    """Errors that will fail every following action too, so stop now."""
-    try:
-        from ada.exceptions import AdaAuthError, AdaAuthenticationError
-    except ImportError:  # pragma: no cover
-        return False
-    return isinstance(exc, (AdaAuthError, AdaAuthenticationError))
-
-
 def _size(action: Action) -> int:
     """Number of bytes to transfer."""
     return (action.local if action.kind == "upload" else action.remote).size
@@ -72,28 +70,54 @@ def _size(action: Action) -> int:
 
 class Executor:
     def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot,
-                 transfers: int = 4, progress_interval: float = 0):
+                 transfers: int = 4, progress_interval: float = 0,
+                 retry_delays: Optional[tuple[float, ...]] = None):
         self.local = local
         self.remote = remote
         self.state = state
         self.remote_dirs = {p for p, e in remote_snap.entries.items() if e.is_dir} | {""}
         self.transfers = max(1, transfers)
         self.progress_interval = progress_interval
+        self.retry_delays = RETRY_DELAYS if retry_delays is None else retry_delays
         self._progress: Optional[Progress] = None
         self._dirs_lock = threading.Lock()
         self._stop = threading.Event()
+        self._failed: list[tuple[Action, Exception]] = []   # to try again
+        self._in_a_row = 0
+        #: Also valid, but incomplete, if run() raises an exception.
+        self.report = Report()
 
     def run(self, plan: Plan) -> Report:
-        report = Report()
+        """Carry out the plan.
+
+        Raises ServerUnavailable or StorageFull, or an error about the
+        credentials, if it makes no sense to go on with other files.
+        """
+        report = self.report
         # The plan is sorted by kind, so this gives one group per kind.
         for kind, group in groupby(plan.actions, key=lambda a: a.kind):
-            actions = list(group)
-            if kind in PARALLEL:
-                self._transfer(kind, actions, report)
-            else:
-                for action in actions:
-                    self._attempt(action, report)
+            todo = list(group)
+            for delay in (0, *self.retry_delays):
+                if delay:
+                    logger.info("Trying %d action(s) again in %d s.", len(todo), delay)
+                    self._stop.wait(delay)
+                self._failed, self._in_a_row = [], 0
+                self._first_try = not delay
+                if kind in PARALLEL:
+                    self._transfer(kind, todo, report)
+                else:
+                    for action in todo:
+                        self._attempt(action, report)
+                todo = [action for action, _ in self._failed]
+                if not todo:
+                    break
+            for action, exc in self._failed:
+                self._give_up(action, exc, report)
         return report
+
+    def _give_up(self, action: Action, exc: Exception, report: Report) -> None:
+        report.errors.append((action, str(exc) or type(exc).__name__))
+        logger.error("Failed: %s: %s", action.describe(), report.errors[-1][1])
 
     def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
         verb = "Uploaded" if kind == "upload" else "Downloaded"
@@ -145,6 +169,7 @@ class Executor:
         try:
             getattr(self, f"_{action.kind}")(action, report)
             report.done.append(action)
+            self._in_a_row = 0
             if action.kind not in ("record", "drop"):
                 logger.info("%s", action.describe())
             return True
@@ -157,14 +182,36 @@ class Executor:
                 report.touched_remote_dirs.add(parent_of(action.source))
             logger.info("Postponed %s: %s", action.path, exc)
         except Exception as exc:
-            if _fatal(exc):
+            try:
+                self._handle(action, exc, report)
+            except Exception:
+                self._stop.set()  # at once, so that other threads start nothing new
                 raise
-            report.errors.append((action, str(exc)))
-            if self._stop.is_set():
-                logger.debug("Stopped: %s: %s", action.describe(), exc)
-            else:
-                logger.error("Failed: %s: %s", action.describe(), exc)
         return False
+
+    def _handle(self, action: Action, exc: Exception, report: Report) -> None:
+        """Decide what to do about an error. Raises if the round must stop."""
+        if self._stop.is_set():
+            logger.debug("Stopped: %s: %s", action.describe(), exc)
+            return
+        text = str(exc) or type(exc).__name__
+        kind = classify(exc)
+        if kind is Kind.OFFLINE and self.remote.is_online():
+            kind = Kind.TEMPORARY  # only this transfer broke
+        if kind is Kind.OFFLINE:
+            raise ServerUnavailable(text) from exc
+        if kind is Kind.FULL:
+            raise StorageFull(f"No space left for '{action.path}': {text}") from exc
+        if kind is Kind.AUTH:
+            raise exc
+        if kind is Kind.TEMPORARY:
+            logger.info("Failed for now: %s: %s", action.describe(), text)
+            self._failed.append((action, exc))
+            self._in_a_row += 1
+            if self._first_try and self._in_a_row >= MAX_FAILURES:
+                raise ServerUnavailable(f"everything fails, the last error is: {text}") from exc
+        else:
+            self._give_up(action, exc, report)
 
     # ---- helpers ----
 
@@ -222,10 +269,7 @@ class Executor:
                 self.remote.delete(a.path)
             self.remote.move(tmp, a.path)
         except BaseException:
-            try:
-                self.remote.discard(tmp)
-            except Exception:
-                logger.warning("Could not remove temporary upload '%s' in dCache.", tmp)
+            self.remote.clean_up(tmp)
             raise
         final = self.remote.stat(a.path)
         self._save(a.path, L, final)
@@ -236,8 +280,10 @@ class Executor:
     def _fetch(self, path: str, R: Entry, expect_local) -> None:
         # Downloading a file that is only on tape would stage it. Its disk
         # copy may have been removed since the scan, so check right before.
-        if not self._check_remote(R).online:
-            raise Changed("file is only on tape")
+        current = self._check_remote(R)
+        if not current.online:
+            raise Changed("file is temporarily not available" if current.unavailable
+                          else "file is only on tape")
         tmp = self.local.new_tmp_path()
         try:
             self.remote.get(path, str(tmp))

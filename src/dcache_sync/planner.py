@@ -92,6 +92,9 @@ class Plan:
         return [a for a in self.actions if a.kind not in ("record", "drop")]
 
 
+ON_TAPE = "only on tape in dCache; stage it to sync it"
+UNAVAILABLE = "temporarily not available in dCache"
+
 LocalDigest = Callable[[str, tuple], dict]
 
 
@@ -152,7 +155,8 @@ def _plan_file(path, L, R, B, result: Plan, local_digest) -> None:
         elif _same_content(L, R, local_digest):
             add(Action("record", path, L, R, B))
         elif not R.online:
-            add(Action("conflict", path, L, R, B, reason="dCache copy is on tape"))
+            add(Action("conflict", path, L, R, B, reason="dCache copy is " +
+                       ("temporarily not available" if R.unavailable else "on tape")))
         else:
             add(Action("conflict", path, L, R, B,
                        reason="changed on both sides" if B else "different file on each side"))
@@ -174,7 +178,7 @@ def _plan_file(path, L, R, B, result: Plan, local_digest) -> None:
 
 def _download(path, L, R, B, result: Plan, reason: str) -> None:
     if not R.online:
-        result.skipped.append(Skip(path, "only on tape in dCache; stage it to sync it"))
+        result.skipped.append(Skip(path, UNAVAILABLE if R.unavailable else ON_TAPE))
         return
     result.actions.append(Action("download", path, L, R, B, reason=reason))
 

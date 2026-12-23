@@ -60,6 +60,22 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 `poll_interval` seconds. A full scan also runs every
 `full_scan_interval` as a safety net.
 
+**Outages.** Being offline is normal: a laptop on the road, or dCache down for
+maintenance. When dCache can't be reached, nothing is tried file by file; a
+small request every 10 seconds to 5 minutes finds out when it is back. Then
+everything is scanned again before syncing goes on. `watch` waits as long as it
+takes, and tries at once after a local change or after the computer has slept.
+`sync` gives up after 12 hours (`max_outage` in `config.json`).
+
+* An error for one file that may be temporary: tried again after 10 s, 1 min and
+  5 min (`watch`: after 10 s, and then in a next round). Other files go on.
+* Local disk, quota or pools full: `sync` stops, `watch` tries every 15 minutes.
+* Credentials rejected: `sync` stops, `watch` tries every 5 minutes.
+
+**One at a time.** `sync` and `watch` lock the folder, so a second one on the
+same computer stops at once. The lock disappears with the process, also after a
+crash. Several computers can sync with the same dCache folder.
+
 ## Safety
 
 * **Never overwrite, never lose a version.** Changed on both sides →
@@ -100,8 +116,7 @@ repeated failures) dcache-sync warns and falls back to a full scan every
   The remaining time is an estimate from the amount of data, so it is too
   optimistic when many small files are still to come.
 * A transfer is broken off when the server sends nothing for 15 minutes
-  (`stall_timeout` in `config.json`), and retried in the next round. After an
-  upload, large files get extra time, in case the pool reads the file again.
+  (`stall_timeout` in `config.json`), and then tried again. After an upload, large files get extra time, in case the pool reads the file again.
 * An interrupted transfer of a file starts again from the beginning.
 * No tray icon or installers yet. The engine has no GUI dependencies, so
   a `pystray` front end and PyInstaller builds can be added on top.
@@ -127,6 +142,11 @@ login:
   limit, at about 11 MB/s.
 * Ctrl-C during large transfers stops at once, leaves no temporary files, and
   the next `sync` continues with the files that weren't finished.
+* When the connection is cut during uploads, `sync` waits, continues when it is
+  back, and leaves no temporary files. `watch` does the same, and its events
+  work again afterwards. (Tried with a local proxy that was closed for some
+  seconds. An outage of hours, 503, full storage and a login page were only
+  tried with stand-ins.)
 * dCache computes checksums while it receives a file: after 300 MB it answered
   within 0.6 s. A pool can be set to read the file again
   (`csm set policy -onwrite=on`), which takes longer.
@@ -195,7 +215,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 60 tests, no network
+.venv/bin/pytest           # 89 tests, no network
 ```
 
 Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
