@@ -58,6 +58,8 @@ class Config:
     api_concurrency: int = 8
     #: Number of files to upload or download at the same time.
     transfers: int = 4
+    #: Log the progress of long transfers every this many seconds (0: never).
+    progress_interval: float = 60
 
     #: Use dCache storage events to notice remote changes.
     use_events: bool = True

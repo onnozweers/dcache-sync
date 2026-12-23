@@ -52,6 +52,9 @@ class Remote(ABC):
     ignore: Callable[[str], bool] = staticmethod(lambda rel: False)
     #: Number of directories to list at the same time.
     concurrency: int = 8
+    #: Called with the number of bytes, for each piece of a file that is
+    #: sent or received, in the thread that called put() or get().
+    on_transfer: Optional[Callable[[int], None]] = None
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -263,7 +266,55 @@ class AdaRemote(Remote):
                 logger.info("Using WebDAV door %s", door)
                 self._webdav = WebdavClient(door=door, auth=self.api.auth,
                                             verify=self.api.verify)
+                try:
+                    self._count_bytes(self._webdav._client)
+                except AttributeError as exc:
+                    logger.debug("Can't follow the progress within files: %s", exc)
             return self._webdav
+
+    def _count_bytes(self, client) -> None:
+        """Make an httpx client report file data to ``on_transfer``.
+
+        Ada has no option for this, so this puts a layer around the
+        client's transport. (See README, "Wishes for Ada".) If Ada changes,
+        progress is only counted per file.
+        """
+        import httpx
+
+        def count(n: int) -> None:
+            if self.on_transfer is not None:
+                self.on_transfer(n)
+
+        class Stream(httpx.SyncByteStream):
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __iter__(self):
+                for chunk in self.stream:
+                    yield chunk
+                    count(len(chunk))
+
+            def close(self):
+                self.stream.close()
+
+        class Transport(httpx.BaseTransport):
+            def __init__(self, inner):
+                self.inner = inner
+
+            def handle_request(self, request):
+                if request.method == "PUT":
+                    request = httpx.Request(
+                        request.method, request.url, headers=request.headers,
+                        stream=Stream(request.stream), extensions=request.extensions)
+                response = self.inner.handle_request(request)
+                if request.method == "GET" and response.status_code == 200:
+                    response.stream = Stream(response.stream)
+                return response
+
+            def close(self):
+                self.inner.close()
+
+        client._transport = Transport(client._transport)
 
     # ---- primitives ----
 

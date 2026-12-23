@@ -27,11 +27,13 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from itertools import groupby
+from typing import Optional
 
 from dcache_sync import checksum as cks
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
 from dcache_sync.planner import Action, Plan, parents
+from dcache_sync.progress import Progress
 from dcache_sync.remote import Remote
 from dcache_sync.state import State
 
@@ -63,14 +65,21 @@ def _fatal(exc: Exception) -> bool:
     return isinstance(exc, (AdaAuthError, AdaAuthenticationError))
 
 
+def _size(action: Action) -> int:
+    """Number of bytes to transfer."""
+    return (action.local if action.kind == "upload" else action.remote).size
+
+
 class Executor:
     def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot,
-                 transfers: int = 4):
+                 transfers: int = 4, progress_interval: float = 0):
         self.local = local
         self.remote = remote
         self.state = state
         self.remote_dirs = {p for p, e in remote_snap.entries.items() if e.is_dir} | {""}
         self.transfers = max(1, transfers)
+        self.progress_interval = progress_interval
+        self._progress: Optional[Progress] = None
         self._dirs_lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -79,17 +88,42 @@ class Executor:
         # The plan is sorted by kind, so this gives one group per kind.
         for kind, group in groupby(plan.actions, key=lambda a: a.kind):
             actions = list(group)
-            if kind in PARALLEL and self.transfers > 1 and len(actions) > 1:
-                self._run_parallel(actions, report)
+            if kind in PARALLEL:
+                self._transfer(kind, actions, report)
             else:
                 for action in actions:
                     self._attempt(action, report)
         return report
 
+    def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
+        verb = "Uploaded" if kind == "upload" else "Downloaded"
+        with Progress(verb, self.progress_interval, len(actions),
+                      sum(_size(a) for a in actions)) as progress:
+            self._progress = progress
+            self.remote.on_transfer = progress.add
+            try:
+                if self.transfers > 1 and len(actions) > 1:
+                    self._run_parallel(actions, report)
+                else:
+                    for action in actions:
+                        self._attempt_transfer(action, report)
+            finally:
+                self._progress = None
+                self.remote.on_transfer = None
+
+    def _attempt_transfer(self, action: Action, report: Report) -> None:
+        self._progress.begin(_size(action))
+        ok = False
+        try:
+            ok = self._attempt(action, report)
+        finally:
+            self._progress.end(ok)
+
     def _run_parallel(self, actions: list[Action], report: Report) -> None:
         pool = ThreadPoolExecutor(min(self.transfers, len(actions)), "dcache-sync-transfer")
         try:
-            for future in as_completed([pool.submit(self._attempt, a, report) for a in actions]):
+            for future in as_completed([pool.submit(self._attempt_transfer, a, report)
+                                        for a in actions]):
                 future.result()  # raises fatal errors
         except BaseException as exc:
             self._stop.set()  # don't start any more
@@ -102,16 +136,18 @@ class Executor:
             # Wait, so that each transfer can remove its temporary file.
             pool.shutdown(wait=True, cancel_futures=True)
 
-    def _attempt(self, action: Action, report: Report) -> None:
-        """Carry out one action and add the result to the report. May run in
-        several threads: they only append to the report's lists and sets."""
+    def _attempt(self, action: Action, report: Report) -> bool:
+        """Carry out one action and add the result to the report. Returns
+        whether it was done. May run in several threads: they only append to
+        the report's lists and sets."""
         if self._stop.is_set():
-            return
+            return False
         try:
             getattr(self, f"_{action.kind}")(action, report)
             report.done.append(action)
             if action.kind not in ("record", "drop"):
                 logger.info("%s", action.describe())
+            return True
         except Changed as exc:
             report.retry.append((action, str(exc)))
             # Look again before the next round: the cached remote view
@@ -128,6 +164,7 @@ class Executor:
                 logger.debug("Stopped: %s: %s", action.describe(), exc)
             else:
                 logger.error("Failed: %s: %s", action.describe(), exc)
+        return False
 
     # ---- helpers ----
 

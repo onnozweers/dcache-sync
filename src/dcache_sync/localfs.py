@@ -18,6 +18,7 @@ from typing import Optional
 from dcache_sync import checksum as cks
 from dcache_sync.config import META_DIR
 from dcache_sync.models import Entry, Snapshot
+from dcache_sync.progress import Progress
 from dcache_sync.state import State
 
 logger = logging.getLogger("dcache_sync.local")
@@ -74,10 +75,12 @@ def conflict_name(rel: str, when: Optional[datetime] = None) -> str:
 
 
 class LocalFS:
-    def __init__(self, root: Path, ignore: Ignore, settle_time: float = 2.0) -> None:
+    def __init__(self, root: Path, ignore: Ignore, settle_time: float = 2.0,
+                 progress_interval: float = 0) -> None:
         self.root = root
         self.ignore = ignore
         self.settle_time = settle_time
+        self.progress_interval = progress_interval
         self.meta = root / META_DIR
         self.tmp_dir = self.meta / "tmp"
         self.trash_dir = self.meta / "trash"
@@ -99,11 +102,13 @@ class LocalFS:
             )
         snap = Snapshot()
         now = time.time()
-        self._walk("", snap, state, now)
+        with Progress("Reading local files for checksums:", self.progress_interval) as progress:
+            self._walk("", snap, state, now, progress)
         state.forget_cache({p for p, e in snap.entries.items() if not e.is_dir})
         return snap
 
-    def _walk(self, rel_dir: str, snap: Snapshot, state: State, now: float) -> None:
+    def _walk(self, rel_dir: str, snap: Snapshot, state: State, now: float,
+              progress: Progress) -> None:
         try:
             with os.scandir(self.abs(rel_dir)) as it:
                 children = list(it)
@@ -126,7 +131,7 @@ class LocalFS:
                 continue
             if child.is_dir(follow_symlinks=False):
                 snap.entries[rel] = Entry(rel, True, mtime=st.st_mtime)
-                self._walk(rel, snap, state, now)
+                self._walk(rel, snap, state, now, progress)
                 continue
             if not child.is_file(follow_symlinks=False):
                 continue  # sockets, devices, fifos
@@ -136,12 +141,17 @@ class LocalFS:
                 logger.debug("'%s' changed very recently; leaving it for the next round.", rel)
             sums = state.cached_checksums(rel, st.st_size, st.st_mtime_ns, fileid)
             if sums is None or "adler32" not in sums:
+                progress.begin(st.st_size)
+                ok = False
                 try:
-                    sums = cks.compute(str(self.abs(rel)))
+                    sums = cks.compute(str(self.abs(rel)), on_bytes=progress.add)
+                    ok = True
                 except OSError as exc:
                     logger.warning("Cannot read '%s': %s", rel, exc)
                     snap.unstable.add(rel)
                     continue
+                finally:
+                    progress.end(ok)
                 state.cache_checksums(rel, st.st_size, st.st_mtime_ns, fileid, sums)
             snap.entries[rel] = Entry(
                 rel, False, size=st.st_size, checksums=sums, mtime=st.st_mtime,

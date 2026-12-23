@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import zlib
-from typing import Optional
+from typing import Callable, Optional
 
 _CHUNK = 1024 * 1024
 
@@ -16,8 +16,10 @@ PREFERRED = ("adler32", "md5")
 DCACHE_NAMES = {"ADLER32": "adler32", "MD5_TYPE": "md5", "MD5": "md5"}
 
 
-def compute(path: str, algorithms: tuple[str, ...] = ("adler32",)) -> dict[str, str]:
-    """Compute checksums of a local file in one pass."""
+def compute(path: str, algorithms: tuple[str, ...] = ("adler32",),
+            on_bytes: Optional[Callable[[int], None]] = None) -> dict[str, str]:
+    """Compute checksums of a local file in one pass. ``on_bytes`` is called
+    with the size of each piece that was read."""
     adler = 1
     md5 = hashlib.md5() if "md5" in algorithms else None
     with open(path, "rb") as handle:
@@ -26,6 +28,8 @@ def compute(path: str, algorithms: tuple[str, ...] = ("adler32",)) -> dict[str, 
                 adler = zlib.adler32(chunk, adler)
             if md5 is not None:
                 md5.update(chunk)
+            if on_bytes is not None:
+                on_bytes(len(chunk))
     result: dict[str, str] = {}
     if "adler32" in algorithms:
         result["adler32"] = format(adler & 0xFFFFFFFF, "08x")

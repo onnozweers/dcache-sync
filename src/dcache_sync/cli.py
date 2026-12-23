@@ -199,6 +199,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         level = min(level, logging.INFO)
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)-7s %(message)s",
                         datefmt="%H:%M:%S")
+    logging.getLogger("dcache_sync.progress").setLevel(logging.INFO)  # also without -v
     if not args.debug:
         logging.getLogger("httpx").setLevel(logging.WARNING)
     try:

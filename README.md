@@ -96,6 +96,9 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
 * No bandwidth limit and no selective sync yet.
+* Progress is a log line every minute (`progress_interval` in `config.json`).
+  The remaining time is an estimate from the amount of data, so it is too
+  optimistic when many small files are still to come.
 * An interrupted transfer of a file starts again from the beginning.
 * No tray icon or installers yet. The engine has no GUI dependencies, so
   a `pystray` front end and PyInstaller builds can be added on top.
@@ -173,7 +176,9 @@ about adding event commands.
 6. **Per-file overhead in `upload`/`download`.** Each call does several
    namespace lookups and discovers the WebDAV door again. An option to
    reuse a door / `WebdavClient` would help bulk transfers. dcache-sync uses
-   `WebdavClient` directly with one door.
+   `WebdavClient` directly with one door. A way to follow (or slow down) the
+   data stream would also help: to show progress, dcache-sync now puts a layer
+   around the private `WebdavClient._client`.
 7. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
    which also hides network and auth errors.
 
@@ -181,9 +186,9 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 48 tests, no network
+.venv/bin/pytest           # 54 tests, no network
 ```
 
-Layout: `planner.py` (pure three-way logic), `executor.py` (careful
+Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
 execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
 `state.py` (SQLite), `watch.py`, `cli.py`.

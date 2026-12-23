@@ -48,7 +48,8 @@ class Syncer:
         self.root = root
         self.config = config
         self.ignore = Ignore(config.ignore)
-        self.local = LocalFS(root, self.ignore, settle_time=config.settle_time)
+        self.local = LocalFS(root, self.ignore, settle_time=config.settle_time,
+                             progress_interval=config.progress_interval)
         self.remote = remote
         self.remote.ignore = self.ignore
         self.state = state or State(root / META_DIR / "state.db")
@@ -100,7 +101,8 @@ class Syncer:
         if not allow_mass_delete:
             self.check_limits(p)
         report = Executor(self.local, self.remote, self.state, self.remote_snap,
-                          transfers=self.config.transfers).run(p)
+                          transfers=self.config.transfers,
+                          progress_interval=self.config.progress_interval).run(p)
         if report.touched_remote_dirs:
             # Our own changes: bring the cached remote view up to date.
             self.remote.refresh(self.remote_snap, report.touched_remote_dirs)
