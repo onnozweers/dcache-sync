@@ -11,11 +11,14 @@ from dcache_sync.config import META_DIR, Config
 from dcache_sync.executor import Executor, Report
 from dcache_sync.localfs import CASE_INSENSITIVE, Ignore, LocalFS, name_problem
 from dcache_sync.models import Snapshot
-from dcache_sync.planner import Plan, plan
+from dcache_sync.planner import Plan, Skip, plan
 from dcache_sync.remote import Remote
 from dcache_sync.state import State
 
 logger = logging.getLogger("dcache_sync.sync")
+
+#: Number of skipped files to name in one log line.
+MAX_EXAMPLES = 3
 
 
 class MassDeleteError(Exception):
@@ -50,6 +53,7 @@ class Syncer:
         self.remote.ignore = self.ignore
         self.state = state or State(root / META_DIR / "state.db")
         self.remote_snap: Optional[Snapshot] = None
+        self._reported: dict[str, str] = {}  # skipped path -> reason, as last logged
 
     # ---- remote snapshot cache (for watch mode) ----
 
@@ -90,10 +94,9 @@ class Syncer:
               full_remote_scan: bool = True) -> RoundResult:
         self.remote.check_auth()
         p, _ = self.make_plan(full_remote_scan=full_remote_scan)
-        for skip in p.skipped:
-            logger.warning("Skipping '%s': %s", skip.path, skip.reason)
         if dry_run:
             return RoundResult(p, None)
+        self._report_skipped(p.skipped)
         if not allow_mass_delete:
             self.check_limits(p)
         report = Executor(self.local, self.remote, self.state, self.remote_snap).run(p)
@@ -101,6 +104,20 @@ class Syncer:
             # Our own changes: bring the cached remote view up to date.
             self.remote.refresh(self.remote_snap, report.touched_remote_dirs)
         return RoundResult(p, report)
+
+    def _report_skipped(self, skipped: list[Skip]) -> None:
+        """Log which files are skipped: one line per reason, and in watch
+        mode only files that weren't skipped for that reason before."""
+        new: dict[str, list[str]] = {}
+        for skip in skipped:
+            if self._reported.get(skip.path) != skip.reason:
+                new.setdefault(skip.reason, []).append(skip.path)
+        self._reported = {skip.path: skip.reason for skip in skipped}
+        for reason, paths in new.items():
+            examples = ", ".join(f"'{p}'" for p in paths[:MAX_EXAMPLES])
+            if len(paths) > MAX_EXAMPLES:
+                examples += f" and {len(paths) - MAX_EXAMPLES} more"
+            logger.warning("Skipping %d: %s: %s", len(paths), reason, examples)
 
     def close(self) -> None:
         self.state.close()

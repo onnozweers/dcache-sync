@@ -37,6 +37,20 @@ def test_status_then_sync(tmp_path, monkeypatch, capsys):
     assert "Everything is in sync." in capsys.readouterr().out
 
 
+def test_skipped_files_are_listed_once(tmp_path, monkeypatch, capsys, caplog):
+    root, remote = setup(tmp_path, monkeypatch)
+    for i in range(5):
+        remote.write(f"run{i}.tar", b"on tape", online=False)
+    assert cli.main(["status", str(root)]) == 0
+    assert capsys.readouterr().out.count("run4.tar") == 1
+    assert not caplog.records                       # not logged as well
+    assert cli.main(["sync", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "5 skipped" in out and "run4.tar" not in out
+    assert cli.main(["-v", "sync", str(root)]) == 0
+    assert capsys.readouterr().out.count("run4.tar") == 1
+
+
 def test_sync_from_subfolder_finds_root(tmp_path, monkeypatch, capsys):
     root, remote = setup(tmp_path, monkeypatch)
     (root / "deep" / "er").mkdir(parents=True)

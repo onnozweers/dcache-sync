@@ -166,6 +166,32 @@ def test_tape_only_files_are_never_downloaded(env):
     assert any("tape" in sk.reason for sk in result.plan.skipped)
 
 
+def test_skipped_files_are_reported_once_per_reason(env, caplog):
+    root, remote, s = env
+    for i in range(5):
+        remote.write(f"run{i}.tar", b"on tape", online=False)
+    sync(s)
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("Skipping 5: only on tape")
+    assert "'run2.tar' and 2 more" in line and "run3" not in line
+
+    caplog.clear()
+    sync(s)
+    assert not caplog.records                       # nothing new
+
+    remote.write("later.tar", b"on tape", online=False)
+    sync(s)
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("Skipping 1:") and "'later.tar'" in line
+
+    caplog.clear()
+    remote.files["run0.tar"]["online"] = True       # staged, synced ...
+    sync(s)
+    (root / "run0.tar").unlink()
+    sync(s)
+    assert not caplog.records
+
+
 def test_mass_delete_is_refused(env):
     root, remote, s = env
     for i in range(30):

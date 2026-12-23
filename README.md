@@ -82,7 +82,8 @@ repeated failures) dcache-sync warns and falls back to a full scan every
   set `remote_trash` to a folder outside the synced one.
 * **Tape.** Files that are only on tape (NEARLINE) are never downloaded,
   so dcache-sync never triggers staging one file at a time. They are reported
-  as skipped. Stage them in bulk with `ada-cli stage` to sync them.
+  as skipped: `status` and `dcache-sync -v sync` list them all, `sync` and
+  `watch` give a short summary. Stage them in bulk with `ada-cli stage` to sync them.
 * **Files still being written** (modified in the last 2 s locally, or
   without a checksum yet in dCache) are left for the next round.
 * **Names this OS can't store** (Windows-illegal characters; paths that
@@ -117,13 +118,20 @@ login:
 * A channel expires 300 s after the last client disconnects (default; the
   maximum is a day) and then answers 404. dcache-sync makes a new channel,
   subscribes again and does a full scan. A user can have 128 channels.
+* Files that are only on tape (locality `NEARLINE`) are skipped and stay on
+  tape: nothing dcache-sync did caused staging, including renaming, deleting
+  and a conflict. A synced file whose disk copy is purged doesn't count as
+  changed. After `ada-cli stage`, dCache sends an `IN_ATTRIB` event when the
+  file is on disk, and `watch` downloads it.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 
 Still to check:
 
 1. Trees with many more than 2000 folders, or with very many files.
 2. A real laptop sleep. Only a deleted channel was tried.
-3. Files that are only on tape, and other logins than netrc.
+3. Other logins than netrc.
+4. Changing a file locally while its dCache copy is only on tape, and a file
+   that disappears from disk between the scan and the download.
 
 ## Wishes for Ada
 
@@ -164,7 +172,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 39 tests, no network
+.venv/bin/pytest           # 41 tests, no network
 ```
 
 Layout: `planner.py` (pure three-way logic), `executor.py` (careful

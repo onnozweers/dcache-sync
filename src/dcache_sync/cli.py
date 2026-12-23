@@ -85,6 +85,11 @@ def cmd_init(args) -> int:
     return 0
 
 
+def print_skipped(plan: Plan) -> None:
+    for skip in plan.skipped:
+        print(f"  {'skipped':24} {skip.path}  ({skip.reason})")
+
+
 def print_plan(plan: Plan, verbose: bool) -> None:
     work = plan.work
     if not work and not plan.skipped:
@@ -92,8 +97,7 @@ def print_plan(plan: Plan, verbose: bool) -> None:
         return
     for action in work:
         print("  " + action.describe())
-    for skip in plan.skipped:
-        print(f"  {'skipped':24} {skip.path}  ({skip.reason})")
+    print_skipped(plan)
     counts = Counter(a.kind for a in work)
     print(", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items()) or "no changes",
           f"; {len(plan.skipped)} skipped" if plan.skipped else "")
@@ -128,6 +132,8 @@ def cmd_sync(args) -> int:
     finally:
         syncer.close()
     rep = result.report
+    if args.verbose:
+        print_skipped(result.plan)
     changed = [a for a in rep.done if a.kind not in ("record", "drop")]
     print(f"{len(changed)} change(s) synced"
           + (f", {len(rep.retry)} postponed to the next round" if rep.retry else "")
