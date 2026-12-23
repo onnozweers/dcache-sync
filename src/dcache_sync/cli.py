@@ -206,6 +206,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     except FileNotFoundError as exc:
         print(exc, file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("Interrupted. What was finished is saved; run it again to continue.",
+              file=sys.stderr)
+        return 130
     except Exception as exc:
         if type(exc).__module__.startswith("ada"):
             print(f"dCache/ADA error: {exc}", file=sys.stderr)

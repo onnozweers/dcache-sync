@@ -1,4 +1,8 @@
-"""Carry out a plan, one action at a time, carefully.
+"""Carry out a plan, carefully.
+
+Uploads and downloads run a few at a time, in threads. Everything else
+(renames, deletions, conflicts, folders) is done one by one, and never
+at the same time as transfers.
 
 Every destructive step is preceded by a last check that the file is
 still what the scan saw; if not, the action is skipped and the next
@@ -19,7 +23,10 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from dcache_sync import checksum as cks
 from dcache_sync.localfs import LocalFS, conflict_name
@@ -29,6 +36,9 @@ from dcache_sync.remote import Remote
 from dcache_sync.state import State
 
 logger = logging.getLogger("dcache_sync.sync")
+
+#: Kinds of actions that may run at the same time as others of that kind.
+PARALLEL = ("upload", "download")
 
 
 class Changed(Exception):
@@ -54,44 +64,81 @@ def _fatal(exc: Exception) -> bool:
 
 
 class Executor:
-    def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot):
+    def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot,
+                 transfers: int = 4):
         self.local = local
         self.remote = remote
         self.state = state
         self.remote_dirs = {p for p, e in remote_snap.entries.items() if e.is_dir} | {""}
+        self.transfers = max(1, transfers)
+        self._dirs_lock = threading.Lock()
+        self._stop = threading.Event()
 
     def run(self, plan: Plan) -> Report:
         report = Report()
-        for action in plan.actions:
-            try:
-                getattr(self, f"_{action.kind}")(action, report)
-                report.done.append(action)
-                if action.kind not in ("record", "drop"):
-                    logger.info("%s", action.describe())
-            except Changed as exc:
-                report.retry.append((action, str(exc)))
-                # Look again before the next round: the cached remote view
-                # may be what's out of date.
-                report.touched_remote_dirs.add(parent_of(action.path))
-                if action.source:
-                    report.touched_remote_dirs.add(parent_of(action.source))
-                logger.info("Postponed %s: %s", action.path, exc)
-            except Exception as exc:
-                if _fatal(exc):
-                    raise
-                report.errors.append((action, str(exc)))
-                logger.error("Failed: %s: %s", action.describe(), exc)
+        # The plan is sorted by kind, so this gives one group per kind.
+        for kind, group in groupby(plan.actions, key=lambda a: a.kind):
+            actions = list(group)
+            if kind in PARALLEL and self.transfers > 1 and len(actions) > 1:
+                self._run_parallel(actions, report)
+            else:
+                for action in actions:
+                    self._attempt(action, report)
         return report
+
+    def _run_parallel(self, actions: list[Action], report: Report) -> None:
+        pool = ThreadPoolExecutor(min(self.transfers, len(actions)), "dcache-sync-transfer")
+        try:
+            for future in as_completed([pool.submit(self._attempt, a, report) for a in actions]):
+                future.result()  # raises fatal errors
+        except BaseException as exc:
+            self._stop.set()  # don't start any more
+            if not isinstance(exc, Exception):
+                # Ctrl-C: also break off what's running, which could take hours.
+                logger.info("Stopping the running transfers.")
+                self.remote.abort_transfers()
+            raise
+        finally:
+            # Wait, so that each transfer can remove its temporary file.
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    def _attempt(self, action: Action, report: Report) -> None:
+        """Carry out one action and add the result to the report. May run in
+        several threads: they only append to the report's lists and sets."""
+        if self._stop.is_set():
+            return
+        try:
+            getattr(self, f"_{action.kind}")(action, report)
+            report.done.append(action)
+            if action.kind not in ("record", "drop"):
+                logger.info("%s", action.describe())
+        except Changed as exc:
+            report.retry.append((action, str(exc)))
+            # Look again before the next round: the cached remote view
+            # may be what's out of date.
+            report.touched_remote_dirs.add(parent_of(action.path))
+            if action.source:
+                report.touched_remote_dirs.add(parent_of(action.source))
+            logger.info("Postponed %s: %s", action.path, exc)
+        except Exception as exc:
+            if _fatal(exc):
+                raise
+            report.errors.append((action, str(exc)))
+            if self._stop.is_set():
+                logger.debug("Stopped: %s: %s", action.describe(), exc)
+            else:
+                logger.error("Failed: %s: %s", action.describe(), exc)
 
     # ---- helpers ----
 
     def _ensure_remote_parents(self, path: str, report: Report) -> None:
-        for d in reversed(parents(path)):
-            if d not in self.remote_dirs:
-                self.remote.mkdir(d)
-                self.remote_dirs.add(d)
-                self.state.put(BaseRecord(d, True))
-                report.touched_remote_dirs.add(parent_of(d))
+        with self._dirs_lock:  # two uploads may need the same new folder
+            for d in reversed(parents(path)):
+                if d not in self.remote_dirs:
+                    self.remote.mkdir(d)
+                    self.remote_dirs.add(d)
+                    self.state.put(BaseRecord(d, True))
+                    report.touched_remote_dirs.add(parent_of(d))
 
     def _check_local(self, entry: Entry) -> None:
         if not self.local.unchanged_since_scan(entry):

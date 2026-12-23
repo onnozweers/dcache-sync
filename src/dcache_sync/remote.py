@@ -12,6 +12,7 @@ content goes through a single, reused WebDAV connection.
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -82,6 +83,9 @@ class Remote(ABC):
 
     def close(self) -> None:
         pass
+
+    def abort_transfers(self) -> None:
+        """Break off running uploads and downloads; they raise an error."""
 
     def check_auth(self) -> None:
         """Fail early if the credentials have expired."""
@@ -214,6 +218,7 @@ class AdaRemote(Remote):
             self.ignore = ignore
         self._door = door
         self._webdav = None
+        self._webdav_lock = threading.Lock()
 
     # ---- helpers ----
 
@@ -250,13 +255,15 @@ class AdaRemote(Remote):
         )
 
     def webdav(self):
-        if self._webdav is None:
-            from ada.webdav import WebdavClient, discover_webdav_door
+        with self._webdav_lock:
+            if self._webdav is None:
+                from ada.webdav import WebdavClient, discover_webdav_door
 
-            door = self._door or discover_webdav_door(self.api, self.api.auth)
-            logger.info("Using WebDAV door %s", door)
-            self._webdav = WebdavClient(door=door, auth=self.api.auth, verify=self.api.verify)
-        return self._webdav
+                door = self._door or discover_webdav_door(self.api, self.api.auth)
+                logger.info("Using WebDAV door %s", door)
+                self._webdav = WebdavClient(door=door, auth=self.api.auth,
+                                            verify=self.api.verify)
+            return self._webdav
 
     # ---- primitives ----
 
@@ -306,6 +313,10 @@ class AdaRemote(Remote):
         # with a message that says how to get a new one. An oidc-agent
         # account gets a fresh token for every request instead.
         self.client.auth.validate()
+
+    def abort_transfers(self) -> None:
+        if self._webdav is not None:
+            self._webdav.close()  # closes the connections that are in use, too
 
     def close(self) -> None:
         if self._webdav is not None:

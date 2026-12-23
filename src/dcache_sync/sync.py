@@ -99,7 +99,8 @@ class Syncer:
         self._report_skipped(p.skipped)
         if not allow_mass_delete:
             self.check_limits(p)
-        report = Executor(self.local, self.remote, self.state, self.remote_snap).run(p)
+        report = Executor(self.local, self.remote, self.state, self.remote_snap,
+                          transfers=self.config.transfers).run(p)
         if report.touched_remote_dirs:
             # Our own changes: bring the cached remote view up to date.
             self.remote.refresh(self.remote_snap, report.touched_remote_dirs)

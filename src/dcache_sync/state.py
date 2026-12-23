@@ -15,6 +15,8 @@ There are two tables:
 from __future__ import annotations
 
 import sqlite3
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -44,8 +46,18 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+def _locked(method):
+    """Transfers save their results from several threads, over one connection."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class State:
     def __init__(self, db_path: Path) -> None:
+        self._lock = threading.RLock()
         db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(db_path), check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -57,6 +69,7 @@ class State:
 
     # ---- base ----
 
+    @_locked
     def base(self) -> dict[str, BaseRecord]:
         rows = self._db.execute(
             "SELECT path, is_dir, size, checksum, remote_fileid, local_mtime_ns FROM base"
@@ -65,6 +78,7 @@ class State:
             r[0]: BaseRecord(r[0], bool(r[1]), r[2], r[3], r[4], r[5]) for r in rows
         }
 
+    @_locked
     def put(self, record: BaseRecord) -> None:
         self._db.execute(
             "INSERT OR REPLACE INTO base VALUES (?, ?, ?, ?, ?, ?)",
@@ -73,10 +87,12 @@ class State:
         )
         self._db.commit()
 
+    @_locked
     def drop(self, path: str) -> None:
         self._db.execute("DELETE FROM base WHERE path = ?", (path,))
         self._db.commit()
 
+    @_locked
     def move(self, old: str, new: str) -> None:
         """Rename the record of a file."""
         with self._db:
@@ -84,11 +100,13 @@ class State:
                 self._db.execute(f"DELETE FROM {table} WHERE path = ?", (new,))
                 self._db.execute(f"UPDATE {table} SET path = ? WHERE path = ?", (new, old))
 
+    @_locked
     def count(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM base WHERE is_dir = 0").fetchone()[0]
 
     # ---- local checksum cache ----
 
+    @_locked
     def cached_checksums(
         self, path: str, size: int, mtime_ns: int, fileid: str
     ) -> Optional[dict[str, str]]:
@@ -105,6 +123,7 @@ class State:
             result["md5"] = row[4]
         return result
 
+    @_locked
     def cache_checksums(
         self, path: str, size: int, mtime_ns: int, fileid: str, checksums: dict[str, str]
     ) -> None:
@@ -114,6 +133,7 @@ class State:
         )
         self._db.commit()
 
+    @_locked
     def forget_cache(self, existing: set[str]) -> None:
         """Remove cache rows for files that no longer exist locally."""
         stale = [

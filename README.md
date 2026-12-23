@@ -95,8 +95,8 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
-* Transfers are sequential, with no bandwidth limit and no selective
-  sync yet.
+* No bandwidth limit and no selective sync yet.
+* An interrupted transfer of a file starts again from the beginning.
 * No tray icon or installers yet. The engine has no GUI dependencies, so
   a `pystray` front end and PyInstaller builds can be added on top.
 * A local file that is open on Windows can't be replaced. The download
@@ -115,6 +115,12 @@ login:
   scan takes about 10 s and subscribing 23 s, with 8 requests at a time
   (`api_concurrency` in `config.json`). `watch` scans twice when it starts, so
   it takes about 45 s to settle. After that it only lists folders that change.
+* 1000 files of 10 kB, with 1, 4 (the default) or 8 transfers at a time
+  (`transfers` in `config.json`): uploading took 322, 55 and 31 s,
+  downloading 262, 45 and 26 s. With files of 250 MB the network was the
+  limit, at about 11 MB/s.
+* Ctrl-C during large transfers stops at once, leaves no temporary files, and
+  the next `sync` continues with the files that weren't finished.
 * A file that is still being uploaded has no checksum and locality `NONE`,
   so it is left alone.
 * A channel expires 300 s after the last client disconnects (default; the
@@ -129,7 +135,7 @@ login:
 
 Still to check:
 
-1. Trees with many more than 2000 folders, or with very many files.
+1. Trees with many more than 2000 folders or 1000 files, or hundreds of GB.
 2. A real laptop sleep. Only a deleted channel was tried.
 3. Other logins than netrc.
 4. Changing a file locally while its dCache copy is only on tape. (A file
@@ -175,7 +181,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 43 tests, no network
+.venv/bin/pytest           # 48 tests, no network
 ```
 
 Layout: `planner.py` (pure three-way logic), `executor.py` (careful
