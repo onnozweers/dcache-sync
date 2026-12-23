@@ -70,6 +70,11 @@ class Executor:
                     logger.info("%s", action.describe())
             except Changed as exc:
                 report.retry.append((action, str(exc)))
+                # Look again before the next round: the cached remote view
+                # may be what's out of date.
+                report.touched_remote_dirs.add(parent_of(action.path))
+                if action.source:
+                    report.touched_remote_dirs.add(parent_of(action.source))
                 logger.info("Postponed %s: %s", action.path, exc)
             except Exception as exc:
                 if _fatal(exc):
@@ -145,7 +150,9 @@ class Executor:
         self._fetch(a.path, a.remote, expect_local=a.local)
 
     def _fetch(self, path: str, R: Entry, expect_local) -> None:
-        if not R.online:
+        # Downloading a file that is only on tape would stage it. Its disk
+        # copy may have been removed since the scan, so check right before.
+        if not self._check_remote(R).online:
             raise Changed("file is only on tape")
         tmp = self.local.new_tmp_path()
         try:
@@ -170,11 +177,12 @@ class Executor:
     def _conflict(self, a: Action, report: Report) -> None:
         """Keep both versions: the local one gets a conflict name."""
         self._check_local(a.local)
+        online = self._check_remote(a.remote).online
         new_name = conflict_name(a.path)
         self.local.move(a.path, new_name)
         self.state.drop(a.path)
         logger.warning("Conflict on '%s': local version kept as '%s'.", a.path, new_name)
-        if a.remote.online:
+        if online:
             self._fetch(a.path, a.remote, expect_local=None)
         moved = self.local.stat_entry(new_name, a.local.checksums)
         self.state.cache_checksums(new_name, moved.size, moved.mtime_ns, moved.fileid,

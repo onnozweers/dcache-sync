@@ -166,6 +166,43 @@ def test_tape_only_files_are_never_downloaded(env):
     assert any("tape" in sk.reason for sk in result.plan.skipped)
 
 
+def purge_after_scan(remote, syncer, monkeypatch, rel):
+    """The disk copy of a file on tape is removed just after the scan."""
+    real = syncer.scan_remote
+
+    def scan():
+        snap = real()
+        remote.files[rel]["online"] = False
+        return snap
+    monkeypatch.setattr(syncer, "scan_remote", scan)
+
+
+def test_file_purged_after_the_scan_is_not_downloaded(env, monkeypatch):
+    root, remote, s = env
+    remote.write("archive/run1.tar", b"on disk and tape")
+    purge_after_scan(remote, s, monkeypatch, "archive/run1.tar")
+    result = sync(s)
+    assert [a.path for a, _ in result.report.retry] == ["archive/run1.tar"]
+    assert not [c for c in remote.calls if c.startswith("get")]
+    # As in watch mode: the next round, without a full scan, knows about it.
+    result = sync(s, full_remote_scan=False)
+    assert not result.report.retry
+    assert [sk.path for sk in result.plan.skipped] == ["archive/run1.tar"]
+
+
+def test_conflict_with_a_file_purged_after_the_scan(env, monkeypatch):
+    root, remote, s = env
+    remote.write("run1.tar", b"theirs")
+    write(root, "run1.tar", b"mine")
+    purge_after_scan(remote, s, monkeypatch, "run1.tar")
+    result = sync(s)
+    assert not result.report.retry
+    assert not [c for c in remote.calls if c.startswith("get")]
+    [(name, data)] = files(root).items()
+    assert "conflict" in name and data == b"mine"
+    assert remote.read(name) == b"mine" and remote.read("run1.tar") == b"theirs"
+
+
 def test_skipped_files_are_reported_once_per_reason(env, caplog):
     root, remote, s = env
     for i in range(5):

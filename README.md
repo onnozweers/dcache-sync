@@ -68,6 +68,8 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 * **Last-moment checks.** Right before each destructive step dcache-sync
   checks that the file is still what the scan saw (local: size+mtime;
   remote: PNFS ID). If not, the step is postponed to the next round.
+  Before each download it also checks that the file is still on disk, not
+  only on tape.
 * **Atomic transfers.** Uploads go to `.dcache-sync-up-*` in the same dCache
   directory, are checked against the local checksum, then moved into
   place. Downloads go to `.dcache-sync/tmp`, are checked against dCache's
@@ -130,8 +132,9 @@ Still to check:
 1. Trees with many more than 2000 folders, or with very many files.
 2. A real laptop sleep. Only a deleted channel was tried.
 3. Other logins than netrc.
-4. Changing a file locally while its dCache copy is only on tape, and a file
-   that disappears from disk between the scan and the download.
+4. Changing a file locally while its dCache copy is only on tape. (A file
+   that is purged from disk between the scan and the download is only tested
+   with the in-memory stand-in.)
 
 ## Wishes for Ada
 
@@ -172,7 +175,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 41 tests, no network
+.venv/bin/pytest           # 43 tests, no network
 ```
 
 Layout: `planner.py` (pure three-way logic), `executor.py` (careful
