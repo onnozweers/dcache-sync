@@ -99,6 +99,9 @@ repeated failures) dcache-sync warns and falls back to a full scan every
 * Progress is a log line every minute (`progress_interval` in `config.json`).
   The remaining time is an estimate from the amount of data, so it is too
   optimistic when many small files are still to come.
+* A transfer is broken off when the server sends nothing for 15 minutes
+  (`stall_timeout` in `config.json`), and retried in the next round. After an
+  upload, large files get extra time, in case the pool reads the file again.
 * An interrupted transfer of a file starts again from the beginning.
 * No tray icon or installers yet. The engine has no GUI dependencies, so
   a `pystray` front end and PyInstaller builds can be added on top.
@@ -124,6 +127,9 @@ login:
   limit, at about 11 MB/s.
 * Ctrl-C during large transfers stops at once, leaves no temporary files, and
   the next `sync` continues with the files that weren't finished.
+* dCache computes checksums while it receives a file: after 300 MB it answered
+  within 0.6 s. A pool can be set to read the file again
+  (`csm set policy -onwrite=on`), which takes longer.
 * A file that is still being uploaded has no checksum and locality `NONE`,
   so it is left alone.
 * A channel expires 300 s after the last client disconnects (default; the
@@ -179,14 +185,17 @@ about adding event commands.
    `WebdavClient` directly with one door. A way to follow (or slow down) the
    data stream would also help: to show progress, dcache-sync now puts a layer
    around the private `WebdavClient._client`.
-7. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
+7. **A transfer can hang forever.** `WebdavClient` has no time limit for
+   waiting for an answer (`read=None`), so a connection that silently dies is
+   never noticed. The layer of point 6 sets one.
+8. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
    which also hides network and auth errors.
 
 ## Development
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 54 tests, no network
+.venv/bin/pytest           # 60 tests, no network
 ```
 
 Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

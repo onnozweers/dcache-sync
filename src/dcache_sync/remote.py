@@ -30,6 +30,11 @@ logger = logging.getLogger("dcache_sync.remote")
 
 TMP_PREFIX = ".dcache-sync-up-"
 
+#: Usually dCache computes the checksum while it receives a file, and answers
+#: within a second. But a pool may be set to read the whole file again first
+#: (``csm set policy -onwrite=on``). Allow for this many bytes per second.
+REREAD_SPEED = 50e6
+
 
 class RemoteNotFound(Exception):
     """The remote path does not exist."""
@@ -83,6 +88,10 @@ class Remote(ABC):
     @abstractmethod
     def mkdir(self, rel: str) -> None:
         """Create a directory (and missing parents)."""
+
+    def discard(self, rel: str) -> None:
+        """Delete one of our own temporary files (never to a trash folder)."""
+        self.delete(rel)
 
     def close(self) -> None:
         pass
@@ -196,7 +205,17 @@ class Remote(ABC):
         temporary path; the caller moves it into place."""
         p = PurePosixPath(rel)
         tmp = str(p.with_name(f"{TMP_PREFIX}{uuid.uuid4().hex[:12]}-{p.name}"))
-        self.put(local_path, tmp)
+        try:
+            self.put(local_path, tmp)
+        except BaseException:
+            # dCache normally removes a failed upload itself, but not always.
+            try:
+                if self.stat(tmp) is not None:
+                    self.discard(tmp)
+            except Exception as exc:
+                logger.warning("Could not check for or remove the failed upload '%s' "
+                               "in dCache: %s", tmp, exc)
+            raise
         return tmp
 
 
@@ -211,12 +230,14 @@ class AdaRemote(Remote):
         ignore: Optional[Callable[[str], bool]] = None,
         trash: Optional[str] = None,
         concurrency: int = 8,
+        stall_timeout: float = 900,
     ) -> None:
         self.client = client
         self.api = client._api  # Ada's REST client; see README, "Wishes for Ada"
         self.root = "/" + root.strip("/")
         self.trash = trash
         self.concurrency = concurrency
+        self.stall_timeout = stall_timeout
         if ignore is not None:
             self.ignore = ignore
         self._door = door
@@ -267,19 +288,24 @@ class AdaRemote(Remote):
                 self._webdav = WebdavClient(door=door, auth=self.api.auth,
                                             verify=self.api.verify)
                 try:
-                    self._count_bytes(self._webdav._client)
+                    self._wrap_transport(self._webdav._client)
                 except AttributeError as exc:
-                    logger.debug("Can't follow the progress within files: %s", exc)
+                    logger.warning("This version of Ada is not fully supported (%s): a "
+                                   "transfer that hangs is not broken off, and progress is "
+                                   "only counted per file.", exc)
             return self._webdav
 
-    def _count_bytes(self, client) -> None:
-        """Make an httpx client report file data to ``on_transfer``.
+    def _wrap_transport(self, client) -> None:
+        """Make an httpx client break off transfers that hang, and report
+        file data to ``on_transfer``.
 
-        Ada has no option for this, so this puts a layer around the
-        client's transport. (See README, "Wishes for Ada".) If Ada changes,
-        progress is only counted per file.
+        Ada waits forever for an answer, and has no options for this, so this
+        puts a layer around the client's transport. (See README, "Wishes for
+        Ada".) Sending already has a time limit in Ada: 30 s without progress.
         """
         import httpx
+
+        stall_timeout = self.stall_timeout
 
         def count(n: int) -> None:
             if self.on_transfer is not None:
@@ -302,6 +328,13 @@ class AdaRemote(Remote):
                 self.inner = inner
 
             def handle_request(self, request):
+                limit = stall_timeout
+                if request.method == "PUT":
+                    limit += int(request.headers.get("content-length", 0)) / REREAD_SPEED
+                request.extensions = {
+                    **request.extensions,
+                    "timeout": {**request.extensions.get("timeout", {}), "read": limit},
+                }
                 if request.method == "PUT":
                     request = httpx.Request(
                         request.method, request.url, headers=request.headers,
@@ -354,6 +387,11 @@ class AdaRemote(Remote):
             name = f"{uuid.uuid4().hex[:8]}-{rel.replace('/', '__')}"
             self.client.namespace.mv(self.full(rel), f"{self.trash.rstrip('/')}/{name}")
             return
+        self.api.delete(f"namespace/{encode_path(self.full(rel))}")
+
+    def discard(self, rel: str) -> None:
+        from ada.utils import encode_path
+
         self.api.delete(f"namespace/{encode_path(self.full(rel))}")
 
     def mkdir(self, rel: str) -> None:

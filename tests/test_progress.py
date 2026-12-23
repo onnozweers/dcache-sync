@@ -107,7 +107,7 @@ def test_bytes_are_counted_while_transferring(tmp_path):
 
     remote = AdaRemote(SimpleNamespace(_api=None), "/x")
     client = httpx.Client(transport=httpx.MockTransport(server))
-    remote._count_bytes(client)
+    remote._wrap_transport(client)
     counted = []
     remote.on_transfer = counted.append
     f = tmp_path / "f"

@@ -39,7 +39,8 @@ def connect(config: Config):
 
     client = AdaClient(**config.ada_kwargs())
     return AdaRemote(client, config.remote_root, door=config.webdav_door,
-                     trash=config.remote_trash, concurrency=config.api_concurrency)
+                     trash=config.remote_trash, concurrency=config.api_concurrency,
+                     stall_timeout=config.stall_timeout)
 
 
 def make_syncer(root: Path):

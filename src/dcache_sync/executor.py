@@ -223,7 +223,7 @@ class Executor:
             self.remote.move(tmp, a.path)
         except BaseException:
             try:
-                self.remote.delete(tmp)
+                self.remote.discard(tmp)
             except Exception:
                 logger.warning("Could not remove temporary upload '%s' in dCache.", tmp)
             raise
