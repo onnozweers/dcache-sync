@@ -221,7 +221,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 94 tests, no network
+.venv/bin/pytest           # 95 tests, no network
 ```
 
 Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

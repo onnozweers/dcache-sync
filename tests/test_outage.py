@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -128,6 +129,23 @@ def test_a_login_page_is_not_an_answer_from_dcache():
     with pytest.raises(ServerUnavailable):
         remote.stat("f")
     assert not remote.is_online()
+
+
+def test_noticing_an_outage_works_with_the_installed_ada(tmp_path):
+    """With Ada before 1.1.3, dCache always seemed to be online."""
+    from ada import AdaClient
+
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login x password x\n")
+    netrc.chmod(0o600)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]       # nothing listens here afterwards
+    client = AdaClient(api=f"https://127.0.0.1:{port}/api/v1", netrc=str(netrc))
+    remote = AdaRemote(client, "/x")
+    with pytest.raises(httpx.ConnectError):
+        remote.probe()
+    assert not remote.is_online()
+    remote.close()
 
 
 # ---- waiting ----
