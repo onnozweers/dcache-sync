@@ -196,10 +196,14 @@ transfers at a time were about as fast as 4. The computer was rebooted halfway,
 and `sync` continued afterwards. Transfers that failed because the network cable
 was unplugged were tried again at the end, and succeeded.
 
+A laptop that slept for hours while `watch` was running: `watch` noticed it after
+waking up, looked for changes, and followed the events of its 41 folders again
+after 3 seconds.
+
 Still to check:
 
 1. Trees with many more than 2000 folders or 1000 files.
-2. A real laptop sleep. (It was tried once, but the laptop had to be rebooted.)
+2. A laptop that sleeps during a transfer, or while files change in dCache.
 3. Other logins than netrc.
 4. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
