@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from dcache_sync.config import META_DIR, Config
-from dcache_sync.errors import Kind, ServerUnavailable, classify
+from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.executor import Executor, Report
 from dcache_sync.localfs import CASE_INSENSITIVE, Ignore, LocalFS, name_problem
 from dcache_sync.models import Snapshot
 from dcache_sync.outage import Outage
-from dcache_sync.planner import Plan, Skip, plan
+from dcache_sync.planner import DELETES, Plan, Skip, plan
 from dcache_sync.remote import Remote
 from dcache_sync.state import State, Uploads
+from dcache_sync.status import MassDelete, Phase, ProgressInfo
 
 logger = logging.getLogger("dcache_sync.sync")
 
@@ -29,6 +31,7 @@ class MassDeleteError(Exception):
 
     def __init__(self, plan: Plan, total: int, limit_text: str) -> None:
         self.plan = plan
+        self.total = total
         remote = len(plan.of("delete_remote"))
         local = len(plan.of("delete_local"))
         super().__init__(
@@ -37,6 +40,13 @@ class MassDeleteError(Exception):
             "If this is what you want, run once with: dcache-sync sync --allow-mass-delete\n"
             "To see what would happen first: dcache-sync status"
         )
+
+    @property
+    def question(self) -> MassDelete:
+        def paths(*kinds: str) -> tuple[str, ...]:
+            return tuple(sorted(a.path for a in self.plan.of(*kinds)))
+        return MassDelete(paths("delete_remote"), paths("delete_local"), self.total,
+                          paths("rmdir_remote", "rmdir_local"))
 
 
 @dataclass
@@ -71,9 +81,35 @@ class Syncer:
         self.remote_snap: Optional[Snapshot] = None
         #: When to try failed actions again within a round (None: the default).
         self.retry_delays: Optional[tuple[float, ...]] = None
+        #: Set by cancel(), to break off a round. Clear it before the next one.
+        self.cancelled = threading.Event()
+        self.local.cancelled = self.remote.cancelled = self.cancelled
+        self._executor: Optional[Executor] = None
+        #: Called at the start of each part of a round: SCANNING or SYNCING.
+        self.on_phase: Callable[[Phase], None] = lambda phase: None
+        #: Deletions, as (kind, path), that the user agreed to: these don't
+        #: count for the limits.
+        self.approved: frozenset[tuple[str, str]] = frozenset()
         #: Number of changes synced so far, in all rounds.
         self.changes = 0
         self._reported: dict[str, str] = {}  # skipped path -> reason, as last logged
+
+    # ---- for another thread ----
+
+    def cancel(self) -> None:
+        """Break off the running round, which then raises Stopped. Returns
+        at once. (A request that dCache doesn't answer is not broken off.)"""
+        self.cancelled.set()
+        executor = self._executor
+        if executor is not None:
+            executor.cancel()
+
+    @property
+    def progress(self) -> Optional[ProgressInfo]:
+        """How far the reading or transferring is, if that's going on."""
+        executor = self._executor
+        progress = self.local.progress or (executor.progress if executor else None)
+        return progress.info() if progress else None
 
     # ---- remote snapshot cache (for watch mode) ----
 
@@ -103,6 +139,8 @@ class Syncer:
         return p, local_snap
 
     def check_limits(self, p: Plan) -> None:
+        if all((a.kind, a.path) in self.approved for a in p.of(*DELETES)):
+            return
         deletes = p.deletes
         total = self.state.count()
         if deletes > self.config.max_deletes:
@@ -136,6 +174,7 @@ class Syncer:
 
     def _round(self, dry_run: bool, allow_mass_delete: bool,
                full_remote_scan: bool) -> RoundResult:
+        self.on_phase(Phase.SCANNING)
         self.remote.check_auth()
         p, _ = self.make_plan(full_remote_scan=full_remote_scan)
         if dry_run:
@@ -152,15 +191,28 @@ class Syncer:
                             transfers=self.config.transfers,
                             progress_interval=self.config.progress_interval,
                             retry_delays=self.retry_delays)
+        self._executor = executor
         try:
+            if self.cancelled.is_set():
+                raise Stopped()
+            if p.work:
+                self.on_phase(Phase.SYNCING)
             report = executor.run(p)
+            self.approved = frozenset()
         finally:
+            self._executor = None
             self.changes += len([a for a in executor.report.done
                                  if a.kind not in ("record", "drop")])
         if report.touched_remote_dirs:
             # Our own changes: bring the cached remote view up to date.
             self.remote.refresh(self.remote_snap, report.touched_remote_dirs)
         return RoundResult(p, report)
+
+    def restore(self, question: MassDelete) -> None:
+        """Forget that these files were ever synced, so that the next round
+        copies them back from the side that still has them."""
+        for path in (*question.in_dcache, *question.locally, *question.folders):
+            self.state.drop(path)
 
     def _report_skipped(self, skipped: list[Skip]) -> None:
         """Log which files are skipped: one line per reason, and in watch

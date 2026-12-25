@@ -142,8 +142,9 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* No tray icon or installers yet. The engine has no GUI dependencies, so
-  a `pystray` front end and PyInstaller builds can be added on top.
+* No tray icon or window yet; that is being worked on. `Watcher` (in `watch.py`)
+  already offers what it needs: status, progress, pausing, stopping, and
+  answering whether many files may be deleted.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
@@ -247,9 +248,9 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 95 tests, no network
+.venv/bin/pytest           # 120 tests, no network
 ```
 
-Layout: `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
+Layout: `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
 execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
 `state.py` (SQLite), `watch.py`, `cli.py`.

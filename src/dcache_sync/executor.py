@@ -30,7 +30,7 @@ from itertools import groupby
 from typing import Optional
 
 from dcache_sync import checksum as cks
-from dcache_sync.errors import Kind, ServerUnavailable, StorageFull, classify
+from dcache_sync.errors import Kind, ServerUnavailable, Stopped, StorageFull, classify
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
 from dcache_sync.planner import Action, Plan, parents
@@ -79,7 +79,9 @@ class Executor:
         self.transfers = max(1, transfers)
         self.progress_interval = progress_interval
         self.retry_delays = RETRY_DELAYS if retry_delays is None else retry_delays
-        self._progress: Optional[Progress] = None
+        #: While transferring.
+        self.progress: Optional[Progress] = None
+        self._cancelled = threading.Event()
         self._dirs_lock = threading.Lock()
         self._stop = threading.Event()
         self._failed: list[tuple[Action, Exception]] = []   # to try again
@@ -91,9 +93,11 @@ class Executor:
         """Carry out the plan.
 
         Raises ServerUnavailable or StorageFull, or an error about the
-        credentials, if it makes no sense to go on with other files.
+        credentials, if it makes no sense to go on with other files; or
+        Stopped after cancel().
         """
         report = self.report
+        self.remote.allow_transfers()
         # The plan is sorted by kind, so this gives one group per kind.
         for kind, group in groupby(plan.actions, key=lambda a: a.kind):
             todo = list(group)
@@ -101,6 +105,8 @@ class Executor:
                 if delay:
                     logger.info("Trying %d action(s) again in %d s.", len(todo), delay)
                     self._stop.wait(delay)
+                if self._cancelled.is_set():
+                    raise Stopped()
                 self._failed, self._in_a_row = [], 0
                 self._first_try = not delay
                 if kind in PARALLEL:
@@ -108,12 +114,21 @@ class Executor:
                 else:
                     for action in todo:
                         self._attempt(action, report)
+                if self._cancelled.is_set():
+                    raise Stopped()
                 todo = [action for action, _ in self._failed]
                 if not todo:
                     break
             for action, exc in self._failed:
                 self._give_up(action, exc, report)
         return report
+
+    def cancel(self) -> None:
+        """Stop as soon as possible: break off transfers too. May be called
+        from another thread; returns at once."""
+        self._cancelled.set()
+        self._stop.set()
+        self.remote.abort_transfers()
 
     def _give_up(self, action: Action, exc: Exception, report: Report) -> None:
         report.errors.append((action, str(exc) or type(exc).__name__))
@@ -122,8 +137,8 @@ class Executor:
     def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
         verb = "Uploaded" if kind == "upload" else "Downloaded"
         with Progress(verb, self.progress_interval, len(actions),
-                      sum(_size(a) for a in actions)) as progress:
-            self._progress = progress
+                      sum(_size(a) for a in actions), kind=kind) as progress:
+            self.progress = progress
             self.remote.on_transfer = progress.add
             try:
                 if self.transfers > 1 and len(actions) > 1:
@@ -132,16 +147,16 @@ class Executor:
                     for action in actions:
                         self._attempt_transfer(action, report)
             finally:
-                self._progress = None
+                self.progress = None
                 self.remote.on_transfer = None
 
     def _attempt_transfer(self, action: Action, report: Report) -> None:
-        self._progress.begin(_size(action))
+        self.progress.begin(_size(action))
         ok = False
         try:
             ok = self._attempt(action, report)
         finally:
-            self._progress.end(ok)
+            self.progress.end(ok)
 
     def _run_parallel(self, actions: list[Action], report: Report) -> None:
         pool = ThreadPoolExecutor(min(self.transfers, len(actions)), "dcache-sync-transfer")

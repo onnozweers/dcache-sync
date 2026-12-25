@@ -18,6 +18,10 @@ class ServerUnavailable(Exception):
     """dCache can't be reached, or everything we ask of it fails."""
 
 
+class Stopped(Exception):
+    """The user interface asked to stop or pause."""
+
+
 class StorageFull(Exception):
     """There is no space left, locally or in dCache."""
 

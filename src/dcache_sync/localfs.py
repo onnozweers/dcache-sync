@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -17,6 +18,7 @@ from typing import Optional
 
 from dcache_sync import checksum as cks
 from dcache_sync.config import META_DIR
+from dcache_sync.errors import Stopped
 from dcache_sync.models import Entry, Snapshot
 from dcache_sync.progress import Progress
 from dcache_sync.state import State
@@ -87,6 +89,14 @@ class LocalFS:
         self.meta = root / META_DIR
         self.tmp_dir = self.meta / "tmp"
         self.trash_dir = self.meta / "trash"
+        #: Set to break off scanning; it raises Stopped.
+        self.cancelled = threading.Event()
+        #: While scanning.
+        self.progress: Optional[Progress] = None
+
+    def _check_cancelled(self, _bytes: int = 0) -> None:
+        if self.cancelled.is_set():
+            raise Stopped()
 
     def abs(self, rel: str) -> Path:
         return self.root.joinpath(*PurePosixPath(rel).parts) if rel else self.root
@@ -105,8 +115,13 @@ class LocalFS:
             )
         snap = Snapshot()
         now = time.time()
-        with Progress("Reading local files for checksums:", self.progress_interval) as progress:
-            self._walk("", snap, state, now, progress)
+        with Progress("Reading local files for checksums:", self.progress_interval,
+                      kind="read") as progress:
+            self.progress = progress
+            try:
+                self._walk("", snap, state, now, progress)
+            finally:
+                self.progress = None
         state.forget_cache({p for p, e in snap.entries.items() if not e.is_dir})
         return snap
 
@@ -119,7 +134,13 @@ class LocalFS:
             logger.warning("Cannot read local folder '%s': %s", rel_dir or ".", exc)
             snap.failed.add(rel_dir)
             return
+
+        def on_bytes(n: int) -> None:
+            self._check_cancelled()
+            progress.add(n)
+
         for child in children:
+            self._check_cancelled()
             rel = f"{rel_dir}/{child.name}" if rel_dir else child.name
             if self.ignore(rel):
                 continue
@@ -147,7 +168,7 @@ class LocalFS:
                 progress.begin(st.st_size)
                 ok = False
                 try:
-                    sums = cks.compute(str(self.abs(rel)), on_bytes=progress.add)
+                    sums = cks.compute(str(self.abs(rel)), on_bytes=on_bytes)
                     ok = True
                 except OSError as exc:
                     logger.warning("Cannot read '%s': %s", rel, exc)
@@ -162,7 +183,7 @@ class LocalFS:
             )
 
     def checksums_for(self, rel: str, algorithms: tuple[str, ...]) -> dict[str, str]:
-        return cks.compute(str(self.abs(rel)), algorithms)
+        return cks.compute(str(self.abs(rel)), algorithms, on_bytes=self._check_cancelled)
 
     def unchanged_since_scan(self, entry: Entry) -> bool:
         """Cheap check, right before a destructive step, that the file is

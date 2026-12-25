@@ -1,0 +1,70 @@
+"""What a :class:`~dcache_sync.watch.Watcher` is doing, for a user interface.
+
+Texts for the user are not here, apart from error messages: a user interface
+should make its own from the phase and the numbers, so it can translate them.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+
+class Phase(Enum):
+    STARTING = "starting"
+    SCANNING = "scanning"      # looking for changes
+    SYNCING = "syncing"        # carrying them out
+    IDLE = "idle"              # up to date, apart from Status.errors and .skipped
+    PAUSED = "paused"
+    OFFLINE = "offline"        # dCache can't be reached; goes on by itself
+    AUTH = "auth"              # dCache rejects the credentials
+    FULL = "full"              # local disk, quota or pools are full
+    CONFIRM = "confirm"        # many deletions; see Status.question
+    ERROR = "error"            # the last round failed
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True)
+class MassDelete:
+    """The question whether many files may really be deleted. Answer it with
+    ``Watcher.confirm_deletes()`` or ``Watcher.restore_deleted()``."""
+
+    #: Files that would be deleted in dCache: they disappeared locally.
+    in_dcache: tuple[str, ...]
+    #: Files that would be moved to the local trash: they disappeared in dCache.
+    locally: tuple[str, ...]
+    #: Number of files that are synced now.
+    total: int
+    #: Folders that would be removed, on either side.
+    folders: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Status:
+    phase: Phase
+    #: The error, for OFFLINE, AUTH, FULL and ERROR.
+    message: str = ""
+    #: Number of files that failed or were skipped in the last complete round.
+    errors: int = 0
+    skipped: int = 0
+    question: Optional[MassDelete] = None
+    #: When this started (``time.time()``).
+    since: float = field(default_factory=time.time, compare=False)
+
+
+@dataclass(frozen=True)
+class ProgressInfo:
+    """How far the reading or transferring is."""
+
+    #: "read" (local files, for their checksums), "upload" or "download".
+    kind: str
+    files: int
+    size: int
+    #: None if not known beforehand.
+    total_files: Optional[int]
+    total_size: Optional[int]
+    #: Bytes per second, lately.
+    speed: float
+    seconds_left: Optional[float]

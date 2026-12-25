@@ -23,13 +23,14 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from dcache_sync.config import META_DIR
-from dcache_sync.errors import Kind, classify
+from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage
 from dcache_sync.planner import UNAVAILABLE
 from dcache_sync.remote import AdaRemote, parallel_map
+from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status
 from dcache_sync.sync import MassDeleteError, Syncer
 
 logger = logging.getLogger("dcache_sync.watch")
@@ -168,6 +169,8 @@ class RemoteEvents(threading.Thread):
         """
         from ada.exceptions import AdaNotFoundError
 
+        if self.remote.cancelled.is_set():
+            return None  # ensure() does it later
         api = self.remote.api
         response = api.post_raw(f"events/channels/{self.channel_id}/subscriptions/inotify",
                                 json={"path": self.remote.full(rel),
@@ -336,6 +339,12 @@ class LocalEvents:
 
 
 class Watcher:
+    """Keeps a folder in sync, until ``stop()``.
+
+    ``run()`` does the work, in the thread that calls it. The other public
+    methods return at once and may be called from any thread.
+    """
+
     #: Seconds to wait before trying again: when the credentials are rejected
     #: (after maintenance, logging in may work later than the rest), and when
     #: there is no space left.
@@ -356,17 +365,92 @@ class Watcher:
         self.queue: queue.Queue = queue.Queue()
         self.events: Optional[RemoteEvents] = None
         self.local_events: Optional[LocalEvents] = None
+        #: Called when ``status`` has changed, in the thread of ``run()``.
+        self.on_status: Callable[[Status], None] = lambda status: None
+        self.status = Status(Phase.STARTING)
+        syncer.on_phase = self._on_phase
         self.stopping = threading.Event()
-        self.outage = Outage(syncer.remote.is_online, stop=self.stopping,
+        self._not_paused = threading.Event()
+        self._not_paused.set()
+        self._full_needed = True                    # nothing is known yet
+        #: The answer to a MassDelete question: whether to delete.
+        self._answer: Optional[tuple[MassDelete, bool]] = None
+        self._asked: Optional[MassDelete] = None
+        self.outage = Outage(syncer.remote.is_online, stop=syncer.cancelled,
                              wake=self._changed_locally)
         self._events_delay = self.EVENTS_DELAY[0]
         self._events_next = 0.0
         self._events_told = False
         self._retry_soon = False
 
+    # ---- for a user interface ----
+
+    @property
+    def progress(self) -> Optional[ProgressInfo]:
+        """How far the reading or transferring is, if that's going on. To be
+        called about every second."""
+        return self.syncer.progress
+
     def stop(self) -> None:
+        """Stop soon. Running transfers are broken off, and start again from
+        the beginning next time."""
         self.stopping.set()
-        self.queue.put(LOCAL)
+        self._not_paused.set()
+        self._interrupt()
+
+    def pause(self) -> None:
+        """Do nothing until ``resume()``. Breaks off running transfers."""
+        self._not_paused.clear()
+        self._interrupt()
+
+    def resume(self) -> None:
+        self._not_paused.set()
+
+    def confirm_deletes(self, question: MassDelete) -> None:
+        """Yes, delete the files of this question. (If more files turn out to
+        be deleted by now, there will be a new question.)"""
+        self._answer = (question, True)
+        self.queue.put(FULL)
+
+    def restore_deleted(self, question: MassDelete) -> None:
+        """No, copy the files back from the side that still has them."""
+        self._answer = (question, False)
+        self.queue.put(FULL)
+
+    def _interrupt(self) -> None:
+        self.syncer.cancel()
+        self.queue.put(LOCAL)  # in case it's waiting for changes
+
+    def _ready(self) -> bool:
+        """Wait while we're paused. Returns False if we have to stop."""
+        while True:
+            # Clear this first: stop() and pause() set it last, so that either
+            # we see here what they want, or the next round is broken off.
+            if self.syncer.cancelled.is_set():
+                self._full_needed = True
+                self.syncer.cancelled.clear()
+            if self.stopping.is_set():
+                return False
+            if self._not_paused.is_set():
+                return True
+            self._set_status(Phase.PAUSED)
+            self._full_needed = True
+            while not self._not_paused.wait(self.TICK):
+                self._take_all()
+
+    def _set_status(self, phase: Phase, message: str = "", **details) -> None:
+        status = Status(phase, message, **details)
+        if status != self.status:
+            self.status = status
+            self.on_status(status)
+
+    def _on_phase(self, phase: Phase) -> None:
+        # When we try whether a problem is over, it still exists until files
+        # are being synced.
+        if phase is Phase.SYNCING or not self.outage.active:
+            self._set_status(phase)
+
+    # ---- changes ----
 
     def _take_all(self) -> list[str]:
         items = []
@@ -387,14 +471,21 @@ class Watcher:
 
     def _round(self, full: bool, dirty: Iterable[str] = ()) -> None:
         """Sync once. If dCache is not available, wait until it is."""
-        while not self.stopping.is_set():
+        self._use_answer()
+        while not self.syncer.cancelled.is_set():
             before = self.syncer.changes
             try:
                 if dirty and not full:
                     self.syncer.refresh_remote(dirty)
                 result = self.syncer.round(full_remote_scan=full)
+            except Stopped:
+                return
             except MassDeleteError as exc:
-                logger.error("%s", exc)
+                self._works_again()
+                if exc.question != self._asked:
+                    self._asked = exc.question
+                    logger.error("%s", exc)
+                self._set_status(Phase.CONFIRM, question=exc.question)
                 return
             except Exception as exc:
                 if self.syncer.changes > before:
@@ -404,6 +495,7 @@ class Watcher:
                 full = True  # anything may have changed meanwhile
                 continue
             self._works_again()
+            self._asked = None
             report = result.report
             work = len(report.done) - len(result.plan.of("record", "drop"))
             if work or report.errors:
@@ -413,7 +505,24 @@ class Watcher:
                 self.queue.put(LOCAL)  # try again soon
             self._retry_soon = bool(report.errors) or any(
                 skip.reason == UNAVAILABLE for skip in result.plan.skipped)
+            self._set_status(Phase.IDLE, errors=len(report.errors),
+                             skipped=len(result.plan.skipped))
             return
+
+    def _use_answer(self) -> None:
+        answer, self._answer = self._answer, None
+        if answer is None:
+            return
+        question, delete = answer
+        if delete:
+            self.syncer.approved = frozenset(
+                [("delete_remote", p) for p in question.in_dcache]
+                + [("delete_local", p) for p in question.locally])
+            logger.info("Deleting is allowed for %d file(s).", len(self.syncer.approved))
+        else:
+            self.syncer.restore(question)
+            logger.info("Copying back %d deleted file(s).",
+                        len(question.in_dcache) + len(question.locally))
 
     def _works_again(self) -> None:
         if self.outage.over():
@@ -422,14 +531,20 @@ class Watcher:
     def _wait_after(self, exc: Exception) -> bool:
         """Wait until it makes sense to try again. False: don't."""
         kind = classify(exc)
+        if self.syncer.cancelled.is_set():
+            return False
         if kind in (Kind.OFFLINE, Kind.TEMPORARY):
+            self._set_status(Phase.OFFLINE, str(exc))
             return self.outage.wait(f"dCache is not available ({exc}).")
         if kind is Kind.AUTH:
+            self._set_status(Phase.AUTH, str(exc))
             return self.outage.wait(f"dCache refused the credentials: {exc}", "auth",
                                     self.AUTH_DELAY)
         if kind is Kind.FULL:
+            self._set_status(Phase.FULL, str(exc))
             return self.outage.wait(f"{exc}", "full", self.FULL_DELAY)
         logger.error("Sync round failed: %s", exc)
+        self._set_status(Phase.ERROR, str(exc))
         return False
 
     # ---- events ----
@@ -485,7 +600,12 @@ class Watcher:
             self._run()
         except KeyboardInterrupt:
             logger.info("Stopping.")
+        except Exception as exc:
+            self._set_status(Phase.ERROR, str(exc) or type(exc).__name__)
+            raise
         finally:
+            if self.status.phase is not Phase.ERROR or self.stopping.is_set():
+                self._set_status(Phase.STOPPED)
             if self.local_events:
                 self.local_events.stop()
             if self.events:
@@ -500,33 +620,31 @@ class Watcher:
         except ImportError:
             logger.info("watchdog is not installed; scanning the local folder every 30s.")
             local_poll = 30.0
-        self._round(full=True)
-        self._update_events()
 
         last_full = last_local = time.monotonic()
         wall = time.time()
-        while not self.stopping.is_set():
+        while self._ready():
             soon = self._retry_soon or not self.events
             next_full = last_full + (self.config.poll_interval if soon
                                      else self.config.full_scan_interval)
             next_local = last_local + local_poll if local_poll else next_full
             timeout = min(self.TICK, max(0.0, min(next_full, next_local) - time.monotonic()))
-            try:
-                items = [self.queue.get(timeout=timeout)]
-                # Let a burst of changes settle, then take everything at once.
-                self.stopping.wait(self.config.debounce)
-                if self.stopping.is_set():
-                    break
-                items += self._take_all()
-            except queue.Empty:
-                items = []
+            if self._full_needed:
+                self._take_all()
+                items = [FULL]
+            else:
+                items = self._wait_for_changes(timeout)
+            if self.syncer.cancelled.is_set():
+                continue
+            paused, self._full_needed = self._full_needed, False
             now = time.monotonic()
             full = FULL in items or now >= next_full
             local = LOCAL in items or now >= next_local
             dirty = set(items) - {FULL, LOCAL}
 
             if time.time() - wall > self.TICK + self.config.debounce + 30:
-                logger.info("The computer has slept; looking for changes.")
+                if not paused:
+                    logger.info("The computer has slept; looking for changes.")
                 full = True
                 self._restart_events()
             if full or local or dirty:
@@ -534,7 +652,18 @@ class Watcher:
                 last_local = time.monotonic()
                 if full:
                     last_full = last_local
+                if self.syncer.cancelled.is_set():
+                    continue
                 self._update_events()
             elif self.events is None or not self.events.is_alive():
                 self._update_events()
             wall = time.time()
+
+    def _wait_for_changes(self, timeout: float) -> list[str]:
+        try:
+            items = [self.queue.get(timeout=timeout)]
+        except queue.Empty:
+            return []
+        # Let a burst of changes settle, then take everything at once.
+        self.syncer.cancelled.wait(self.config.debounce)
+        return items + self._take_all()

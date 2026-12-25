@@ -11,10 +11,14 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from dcache_sync.status import ProgressInfo
+
 logger = logging.getLogger("dcache_sync.progress")
 
 #: The remaining time is estimated from the speed over this many reports.
 WINDOW = 10
+#: And for info(), over this many seconds.
+INFO_WINDOW = 20.0
 
 
 def format_size(n: float, unit_of: Optional[float] = None) -> str:
@@ -41,10 +45,13 @@ class Progress:
 
     Use as a context manager. ``add`` counts bytes of the file that the
     calling thread is working on, so several files can be in progress at once.
+    ``kind`` is for ``info()``; see ProgressInfo.
     """
 
     def __init__(self, verb: str, interval: float, files: Optional[int] = None,
-                 size: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
+                 size: int = 0, clock: Callable[[], float] = time.monotonic,
+                 kind: str = "") -> None:
+        self.kind = kind
         self.verb = verb
         self.interval = interval
         self.total_files = files          # None: not known beforehand
@@ -55,6 +62,7 @@ class Progress:
         self._busy: dict[int, list[int]] = {}   # thread -> [bytes so far, file size]
         self._lock = threading.Lock()
         self._history = deque([(clock(), 0)], maxlen=WINDOW + 1)
+        self._samples = deque([(clock(), 0)])    # as _history, for info()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -98,6 +106,22 @@ class Progress:
                 self.total_size -= size
 
     # ---- reporting ----
+
+    def info(self) -> ProgressInfo:
+        """The same as numbers. To be called about every second."""
+        with self._lock:
+            done = self.size + sum(n for n, _ in self._busy.values())
+            files, total_files, total = self.files, self.total_files, self.total_size
+            now = self._clock()
+            self._samples.append((now, done))
+            while len(self._samples) > 2 and now - self._samples[0][0] > INFO_WINDOW:
+                self._samples.popleft()
+            first_time, first_done = self._samples[0]
+        speed = max(0.0, done - first_done) / max(now - first_time, 1e-9)
+        known = total_files is not None
+        return ProgressInfo(
+            self.kind, files, done, total_files, total if known else None, speed,
+            max(0, total - done) / speed if known and speed > 0 else None)
 
     def report(self) -> str:
         with self._lock:

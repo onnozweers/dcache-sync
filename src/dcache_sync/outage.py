@@ -57,6 +57,10 @@ class Outage:
         self._delay = FIRST_DELAY
         self._reason = ""
 
+    @property
+    def active(self) -> bool:
+        return self._since is not None
+
     def over(self) -> bool:
         """Syncing works (again). Returns True if there was an outage."""
         if self._since is None:

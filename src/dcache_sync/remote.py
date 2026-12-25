@@ -21,7 +21,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from dcache_sync.checksum import DCACHE_NAMES
-from dcache_sync.errors import Kind, ServerUnavailable, classify
+from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.models import Entry, Snapshot, parent_of
 
 if TYPE_CHECKING:
@@ -67,6 +67,8 @@ class Remote(ABC):
         #: Our temporary files in dCache: being uploaded now, or still to be
         #: removed. (Syncer replaces this by a set that is kept on disk.)
         self.uploads: "set[str] | Uploads" = set()
+        #: Set to break off scanning; it raises Stopped.
+        self.cancelled = threading.Event()
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -104,7 +106,11 @@ class Remote(ABC):
         pass
 
     def abort_transfers(self) -> None:
-        """Break off running uploads and downloads; they raise an error."""
+        """Break off running uploads and downloads; they raise an error.
+        Returns at once. New ones are refused, until ``allow_transfers()``."""
+
+    def allow_transfers(self) -> None:
+        """Make transfers possible again after ``abort_transfers()``."""
 
     def check_auth(self) -> None:
         """Fail early if the credentials have expired."""
@@ -167,6 +173,8 @@ class Remote(ABC):
         """List a directory; return an error instead of raising it, so that
         one directory that fails doesn't stop the others. Unless dCache is
         gone: then the others will fail too."""
+        if self.cancelled.is_set():
+            raise Stopped()
         try:
             return self.list_dir(d)
         except Exception as exc:
@@ -268,6 +276,7 @@ class AdaRemote(Remote):
         self.trash = trash
         self.concurrency = concurrency
         self.stall_timeout = stall_timeout
+        self._aborted = False
         if ignore is not None:
             self.ignore = ignore
         self._door = door
@@ -323,7 +332,7 @@ class AdaRemote(Remote):
 
     def webdav(self):
         with self._webdav_lock:
-            if self._webdav is None:
+            if self._webdav is None and not self._aborted:
                 from ada.webdav import WebdavClient, discover_webdav_door
 
                 try:
@@ -340,6 +349,8 @@ class AdaRemote(Remote):
                     logger.warning("This version of Ada is not fully supported (%s): a "
                                    "transfer that hangs is not broken off, and progress is "
                                    "only counted per file.", exc)
+            if self._aborted:  # possibly while we were busy here
+                raise Stopped()
             return self._webdav
 
     def _wrap_transport(self, client) -> None:
@@ -454,8 +465,16 @@ class AdaRemote(Remote):
         self.client.auth.validate()
 
     def abort_transfers(self) -> None:
-        if self._webdav is not None:
-            self._webdav.close()  # closes the connections that are in use, too
+        # Without the lock: webdav() may hold it while it waits for dCache.
+        self._aborted = True
+        client = self._webdav
+        if client is not None:
+            client.close()  # closes the connections that are in use, too
+
+    def allow_transfers(self) -> None:
+        if self._aborted:
+            self._webdav = None  # its connections may have been closed
+            self._aborted = False
 
     def close(self) -> None:
         if self._webdav is not None:
