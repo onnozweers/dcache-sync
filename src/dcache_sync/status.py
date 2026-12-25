@@ -56,9 +56,11 @@ class Status:
 
 @dataclass(frozen=True)
 class ProgressInfo:
-    """How far the reading or transferring is."""
+    """How far the current part of a round is."""
 
-    #: "read" (local files, for their checksums), "upload" or "download".
+    #: "read" (local files, for their checksums), "upload", "download", or
+    #: another kind of Action, like "mkdir_remote". For those others, ``files``
+    #: counts actions, and so does ``size``.
     kind: str
     files: int
     size: int
@@ -72,3 +74,7 @@ class ProgressInfo:
     #: only these (None if the speed is not known yet).
     busy_files: int = 0
     busy_seconds_left: Optional[float] = None
+
+    @property
+    def transferring(self) -> bool:
+        return self.kind in ("upload", "download")

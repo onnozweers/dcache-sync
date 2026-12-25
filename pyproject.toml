@@ -13,10 +13,12 @@ dependencies = ["dcache-pyclient>=1.1.3"]
 
 [project.optional-dependencies]
 watch = ["watchdog>=3"]
+gui = ["PySide6-Essentials>=6.5", "watchdog>=3"]
 oidc-agent = ["dcache-pyclient[oidc-agent]"]
 
 [project.scripts]
 dcache-sync = "dcache_sync.cli:main"
+dcache-sync-gui = "dcache_sync.gui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

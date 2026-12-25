@@ -388,7 +388,7 @@ class Watcher:
 
     @property
     def progress(self) -> Optional[ProgressInfo]:
-        """How far the reading or transferring is, if that's going on. To be
+        """How far the current part of a round is, if there is one. To be
         called about every second."""
         return self.syncer.progress
 

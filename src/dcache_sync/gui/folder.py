@@ -1,0 +1,184 @@
+"""Runs a Watcher for one folder in its own thread, and tells the window
+about it. Everything here is called in the main thread, unless noted."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from dcache_sync.config import Config
+from dcache_sync.errors import Kind, classify
+from dcache_sync.lock import AlreadyRunning, FolderLock
+from dcache_sync.status import Phase, ProgressInfo, Status
+from dcache_sync.sync import Syncer
+from dcache_sync.watch import Watcher
+
+logger = logging.getLogger("dcache_sync.gui")
+
+#: Try to start again after this many seconds, for instance if ``watch`` was
+#: running in a terminal.
+RETRY = 15
+
+
+class Folder(QObject):
+    #: Status or progress has changed.
+    changed = Signal()
+    #: The thread has ended.
+    ended = Signal()
+
+    _status_from_thread = Signal(object)
+    _ended_in_thread = Signal(object)
+
+    def __init__(self, root: Path, make_syncer: Callable[[Path], Syncer]) -> None:
+        super().__init__()
+        self.root = root
+        self.status = Status(Phase.STARTING)
+        #: Refreshed every second.
+        self.progress: Optional[ProgressInfo] = None
+        self.remote_root = ""
+        self._make_syncer = make_syncer
+        self._watcher: Optional[Watcher] = None
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        # What the user wants, also while there is no Watcher.
+        self._paused = False
+        self._stopping = False
+        # Signals from another thread arrive in the main thread.
+        self._status_from_thread.connect(self._set_status)
+        self._ended_in_thread.connect(self._on_ended)
+        self._poll = QTimer(self, interval=1000)
+        self._poll.timeout.connect(self._refresh)
+        self._retry = QTimer(self, interval=RETRY * 1000, singleShot=True)
+        self._retry.timeout.connect(self.start)
+
+    # ---- what the user can do ----
+
+    def start(self) -> None:
+        if self.running or self._stopping:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name=f"dcache-sync {self.root}")
+        self._thread.start()
+        self._poll.start()
+
+    def pause(self, finish: bool = False) -> None:
+        with self._lock:
+            self._paused = True
+            if self._watcher is not None:
+                self._watcher.pause(finish)
+        if not self.running:
+            self._retry.stop()
+            self._set_status(Status(Phase.PAUSED))
+        self._refresh()
+
+    def resume(self) -> None:
+        with self._lock:
+            self._paused = False
+            if self._watcher is not None:
+                self._watcher.resume()
+        if not self.running:
+            self._set_status(Status(Phase.STARTING))
+            self.start()
+        self._refresh()
+
+    def stop(self, finish: bool = False) -> None:
+        """Stop for good; ``ended`` follows."""
+        self._stopping = True
+        self._retry.stop()
+        with self._lock:
+            if self._watcher is not None:
+                self._watcher.stop(finish)
+        if not self.running:
+            self._set_status(Status(Phase.STOPPED))
+            self.ended.emit()
+        self._refresh()
+
+    def stop_now(self) -> None:
+        """Don't finish the current files after all."""
+        if self._stopping:
+            self.stop()
+        else:
+            self.pause()
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @property
+    def finishing(self) -> bool:
+        watcher = self._watcher
+        return watcher is not None and watcher.finishing and self.busy_files > 0
+
+    @property
+    def busy_files(self) -> int:
+        """Number of files that are being transferred."""
+        return self.progress.busy_files if (
+            self.progress and self.progress.transferring) else 0
+
+    # ---- in the main thread ----
+
+    def _refresh(self) -> None:
+        watcher = self._watcher
+        self.progress = watcher.progress if watcher is not None else None
+        self.changed.emit()
+
+    def _set_status(self, status: Status) -> None:
+        self.status = status
+        self._refresh()
+
+    def _on_ended(self, status: Optional[Status]) -> None:
+        self._thread = None
+        self._poll.stop()
+        if self._stopping:
+            self._set_status(Status(Phase.STOPPED))
+            self.ended.emit()
+            return
+        if self._paused:
+            self._set_status(Status(Phase.PAUSED))
+            return
+        # It couldn't start, or there is a bug. Maybe it works later.
+        self._set_status(status or Status(Phase.ERROR))
+        self._retry.start()
+
+    # ---- in the thread ----
+
+    def _run(self) -> None:
+        problem: Optional[Status] = None
+        try:
+            self.remote_root = Config.load(self.root).remote_root
+            with FolderLock(self.root):
+                syncer = self._make_syncer(self.root)
+                try:
+                    self._watch(syncer)
+                finally:
+                    with self._lock:
+                        self._watcher = None
+                    syncer.close()
+        except Exception as exc:
+            if not isinstance(exc, (AlreadyRunning, FileNotFoundError)):
+                logger.debug("Syncing '%s' stopped.", self.root, exc_info=True)
+            logger.error("%s", exc)
+            kinds = {Kind.OFFLINE: Phase.OFFLINE, Kind.AUTH: Phase.AUTH, Kind.FULL: Phase.FULL}
+            problem = Status(kinds.get(classify(exc), Phase.ERROR),
+                             str(exc) or type(exc).__name__)
+        self._ended_in_thread.emit(problem)
+
+    def _watch(self, syncer: Syncer) -> None:
+        watcher = Watcher(syncer)
+        watcher.on_status = self._status_from_thread.emit
+        with self._lock:
+            # The user may have clicked while we were starting.
+            if self._stopping:
+                return
+            if self._paused:
+                watcher.pause()
+            self._watcher = watcher
+        watcher.run()

@@ -1,0 +1,130 @@
+"""All texts about the status of a folder."""
+
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from PySide6.QtCore import QCoreApplication
+
+from dcache_sync.progress import format_size
+from dcache_sync.status import Phase, ProgressInfo, Status
+
+
+def tr(text: str, n: int = -1, **values: object) -> str:
+    """Translate a text. With ``n``, ``%n`` is replaced by it, and a
+    translation can have different forms for different numbers. In English,
+    "(s)" becomes "" or "s"."""
+    result = QCoreApplication.translate("dcache-sync", text, None, n)
+    if n >= 0:
+        result = re.sub(r"\(s\)", "" if n == 1 else "s", result)
+    return result.format(**values) if values else result
+
+
+def duration(seconds: float) -> str:
+    if seconds < 60:
+        # Not every second another number.
+        return tr("%n second(s)", max(5, 5 * round(seconds / 5)))
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return tr("%n minute(s)", minutes)
+    hours, minutes = divmod(minutes, 60)
+    if hours < 48:
+        return tr("{h} h {m} min", h=hours, m=minutes)
+    return tr("%n day(s)", round(hours / 24))
+
+
+def title(status: Status, finishing: bool = False) -> str:
+    """What is going on, in a few words."""
+    if finishing:
+        return tr("Finishing the current files")
+    if status.phase is Phase.IDLE and status.errors:
+        return tr("%n file(s) could not be synced", status.errors)
+    return {
+        Phase.STARTING: tr("Starting"),
+        Phase.SCANNING: tr("Looking for changes"),
+        Phase.SYNCING: tr("Syncing"),
+        Phase.IDLE: tr("Up to date"),
+        Phase.PAUSED: tr("Paused"),
+        Phase.OFFLINE: tr("dCache can't be reached"),
+        Phase.AUTH: tr("dCache refuses the login"),
+        Phase.FULL: tr("No space left"),
+        Phase.CONFIRM: tr("Many files would be deleted"),
+        Phase.ERROR: tr("Something is wrong"),
+        Phase.STOPPED: tr("Stopped"),
+    }[status.phase]
+
+
+def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = False) -> str:
+    """More about it; may be empty."""
+    if finishing and progress is not None:
+        return finish_time(progress)
+    phase = status.phase
+    if phase in (Phase.SCANNING, Phase.SYNCING):
+        return progress_text(progress) if progress is not None else ""
+    if phase is Phase.IDLE:
+        parts = []
+        if status.errors:
+            parts.append(tr("They will be tried again. The reason is in the log."))
+        if status.skipped:
+            parts.append(tr("%n file(s) skipped, for example because they are only on tape",
+                            status.skipped))
+        return " ".join(parts)
+    if phase is Phase.CONFIRM and status.question is not None:
+        q = status.question
+        parts = [tr("Nothing was deleted yet.")]
+        if q.in_dcache:
+            parts.append(tr("%n file(s) disappeared from this computer.", len(q.in_dcache)))
+        if q.locally:
+            parts.append(tr("%n file(s) disappeared from dCache.", len(q.locally)))
+        # Until there are buttons for it.
+        parts.append(tr("If they may be deleted on the other side too, quit this program and "
+                        "run: dcache-sync sync --allow-mass-delete"))
+        return " ".join(parts)
+    if phase is Phase.OFFLINE:
+        return tr("Syncing goes on by itself when dCache is back.")
+    return status.message
+
+
+def progress_text(p: ProgressInfo) -> str:
+    speed = tr("{speed}/s", speed=format_size(p.speed))
+    if p.total_files is None or p.total_size is None:
+        # Reading local files: how many there are is not known beforehand.
+        if not (p.files or p.size):
+            return ""
+        return tr("Reading: {files}, {size}, {speed}", speed=speed,
+                  files=tr("%n file(s)", p.files), size=format_size(p.size))
+    if not p.transferring:
+        what = {
+            "mkdir_remote": tr("Creating folders in dCache"),
+            "mkdir_local": tr("Creating folders"),
+            "move_remote": tr("Renaming in dCache"),
+            "move_local": tr("Renaming"),
+            "conflict": tr("Keeping both versions of files"),
+            "delete_remote": tr("Deleting in dCache"),
+            "delete_local": tr("Moving deleted files to the trash"),
+            "rmdir_remote": tr("Removing folders in dCache"),
+            "rmdir_local": tr("Removing folders"),
+        }.get(p.kind, tr("Comparing"))
+        parts = [tr("{what}: {number} of {total}", what=what,
+                    number=f"{p.files:,}", total=f"{p.total_files:,}")]
+        if p.seconds_left is not None:
+            parts.append(tr("about {time} left", time=duration(p.seconds_left)))
+        return ", ".join(parts)
+    verb = tr("Uploading") if p.kind == "upload" else tr("Downloading")
+    parts = [tr("{verb} {number} of {files}", verb=verb,
+                number=min(p.files + 1, p.total_files), files=tr("%n file(s)", p.total_files)),
+             tr("{done} of {total}", done=format_size(p.size, p.total_size),
+                total=format_size(p.total_size)), speed]
+    if p.seconds_left is not None:
+        parts.append(tr("about {time} left", time=duration(p.seconds_left)))
+    return ", ".join(parts)
+
+
+def finish_time(p: ProgressInfo) -> str:
+    if not p.busy_files:
+        return ""
+    files = tr("%n file(s)", p.busy_files)
+    if p.busy_seconds_left is None:
+        return files
+    return tr("{files}, about {time}", files=files, time=duration(p.busy_seconds_left))

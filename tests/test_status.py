@@ -183,6 +183,27 @@ def test_progress_in_numbers():
     assert info.files == 1 and info.speed == 0 and info.seconds_left is None
 
 
+def test_progress_while_making_folders(watching):
+    remote, seen = Remote(), []
+    w = watching(remote)
+    mkdir = remote.mkdir
+
+    def watched(rel):
+        seen.append(w.watcher.progress)
+        if rel == "d2" and len(seen) < 4:
+            raise AdaAPIError("not now", 500)        # it is tried again
+        mkdir(rel)
+    remote.mkdir = watched
+    w.watcher.syncer.retry_delays = (0.01,)
+    for i in range(4):
+        (w.root / f"d{i}").mkdir()
+    w.start()
+    assert w.reaches(Phase.IDLE) and len(remote.dirs) == 5
+    assert [(p.kind, p.files, p.total_files) for p in seen[:2]] == [
+        ("mkdir_remote", 0, 4), ("mkdir_remote", 1, 4)]
+    assert not seen[0].transferring and w.watcher.progress is None
+
+
 def test_time_to_finish_the_running_transfers():
     now = [0.0]
     progress = Progress("Uploaded", 0, 10, 10_000, clock=lambda: now[0], kind="upload")

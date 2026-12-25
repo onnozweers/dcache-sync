@@ -1,0 +1,64 @@
+"""The tray icon. A left click opens the window on most desktops, but on
+others (GNOME) it opens the menu, so the menu has everything."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from dcache_sync.gui import texts
+from dcache_sync.gui.folder import Folder
+from dcache_sync.gui.icons import severity, status_icon
+from dcache_sync.gui.texts import tr
+from dcache_sync.status import Phase, Status
+
+
+class Tray(QSystemTrayIcon):
+    open_wanted = Signal()
+    pause_wanted = Signal()
+    quit_wanted = Signal()
+
+    def __init__(self, folders: list[Folder]) -> None:
+        super().__init__()
+        self.folders = folders
+        self.menu = QMenu()
+        self.state = self.menu.addAction("")
+        self.state.setEnabled(False)
+        self.menu.addSeparator()
+        self.menu.addAction(tr("Open dcache-sync"), self.open_wanted.emit)
+        self.pause = self.menu.addAction("", self.pause_wanted.emit)
+        self.stop = self.menu.addAction(tr("Stop now"), self._stop_now)
+        self.menu.addSeparator()
+        self.menu.addAction(tr("Quit"), self.quit_wanted.emit)
+        self.setContextMenu(self.menu)
+        self.activated.connect(self._on_activated)
+        self._shown: tuple = ()
+        for folder in folders:
+            folder.changed.connect(self.refresh)
+        self.refresh()
+
+    def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (self.ActivationReason.Trigger, self.ActivationReason.DoubleClick):
+            self.open_wanted.emit()
+
+    def _stop_now(self) -> None:
+        for folder in self.folders:
+            if folder.finishing:
+                folder.stop_now()
+
+    def refresh(self) -> None:
+        worst = max(self.folders, key=lambda f: severity(f.status), default=None)
+        status = worst.status if worst else Status(Phase.STOPPED)
+        finishing = any(f.finishing for f in self.folders)
+        text = texts.title(status, finishing) if worst else tr("No folder to sync")
+        paused = bool(self.folders) and all(f.paused for f in self.folders)
+        shown = (status.phase, bool(status.errors), text, paused, finishing)
+        if shown == self._shown:
+            return                           # some desktops make icons blink otherwise
+        self._shown = shown
+        self.setIcon(status_icon(status))
+        self.setToolTip(f"dcache-sync: {text}")
+        self.state.setText(text)
+        self.pause.setText(tr("Resume") if paused else tr("Pause"))
+        self.pause.setEnabled(bool(self.folders))
+        self.stop.setVisible(finishing)

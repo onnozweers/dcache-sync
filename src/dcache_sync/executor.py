@@ -79,7 +79,7 @@ class Executor:
         self.transfers = max(1, transfers)
         self.progress_interval = progress_interval
         self.retry_delays = RETRY_DELAYS if retry_delays is None else retry_delays
-        #: While transferring.
+        #: Of the current kind of action.
         self.progress: Optional[Progress] = None
         self._cancelled = threading.Event()
         self._dirs_lock = threading.Lock()
@@ -112,8 +112,7 @@ class Executor:
                 if kind in PARALLEL:
                     self._transfer(kind, todo, report)
                 else:
-                    for action in todo:
-                        self._attempt(action, report)
+                    self._carry_out(kind, todo, report)
                 if self._cancelled.is_set():
                     raise Stopped()
                 todo = [action for action, _ in self._failed]
@@ -136,6 +135,17 @@ class Executor:
         report.errors.append((action, str(exc) or type(exc).__name__))
         logger.error("Failed: %s: %s", action.describe(), report.errors[-1][1])
 
+    def _carry_out(self, kind: str, actions: list[Action], report: Report) -> None:
+        """Actions that are done one by one. For the progress, each counts
+        as 1 byte. (Not in the log: each action is there already.)"""
+        with Progress("", 0, len(actions), len(actions), kind=kind) as progress:
+            self.progress = progress
+            try:
+                for action in actions:
+                    self._attempt_counted(action, report, 1)
+            finally:
+                self.progress = None
+
     def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
         verb = "Uploaded" if kind == "upload" else "Downloaded"
         with Progress(verb, self.progress_interval, len(actions),
@@ -147,13 +157,13 @@ class Executor:
                     self._run_parallel(actions, report)
                 else:
                     for action in actions:
-                        self._attempt_transfer(action, report)
+                        self._attempt_counted(action, report, _size(action))
             finally:
                 self.progress = None
                 self.remote.on_transfer = None
 
-    def _attempt_transfer(self, action: Action, report: Report) -> None:
-        self.progress.begin(_size(action))
+    def _attempt_counted(self, action: Action, report: Report, size: int) -> None:
+        self.progress.begin(size)
         ok = False
         try:
             ok = self._attempt(action, report)
@@ -163,7 +173,7 @@ class Executor:
     def _run_parallel(self, actions: list[Action], report: Report) -> None:
         pool = ThreadPoolExecutor(min(self.transfers, len(actions)), "dcache-sync-transfer")
         try:
-            for future in as_completed([pool.submit(self._attempt_transfer, a, report)
+            for future in as_completed([pool.submit(self._attempt_counted, a, report, _size(a))
                                         for a in actions]):
                 future.result()  # raises fatal errors
         except BaseException as exc:

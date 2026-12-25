@@ -108,7 +108,7 @@ class Syncer:
 
     @property
     def progress(self) -> Optional[ProgressInfo]:
-        """How far the reading or transferring is, if that's going on."""
+        """How far the current part of the round is, if there is one."""
         executor = self._executor
         progress = self.local.progress or (executor.progress if executor else None)
         return progress.info() if progress else None

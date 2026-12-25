@@ -42,6 +42,18 @@ dcache-sync sync ~/dCache                   # one round
 dcache-sync watch ~/dCache                  # keep syncing
 ```
 
+There is also a window with a tray icon (Linux; Python 3.10 or newer). Install it
+with `[gui]` instead of `[watch]`, and start it with:
+
+```
+dcache-sync-gui ~/dCache                    # next time, the folder is not needed
+```
+
+It does the same as `watch`, so don't run both. Syncing goes on when you close the
+window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
+tray icon needs an extension like AppIndicator (Ubuntu has it already); without
+it, closing the window quits the program.
+
 Authentication is whatever ADA supports (`--tokenfile`, `--tokenclient`
 for oidc-agent, `--netrc`, `--proxy`), or ADA's own configuration when
 none is given. dcache-sync stores only *how* to authenticate, never the
@@ -142,10 +154,8 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* No tray icon or window yet; that is being worked on. `Watcher` (in `watch.py`)
-  already offers what it needs: status, progress, pausing and stopping (at once,
-  or after the files that are being transferred), and answering whether many
-  files may be deleted.
+* The window with the tray icon is new, and can only show and pause one folder
+  that was set up with `dcache-sync init`. More is being worked on.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
@@ -252,10 +262,10 @@ about adding event commands.
 ## Development
 
 ```
-python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[watch]' pytest flake8
-.venv/bin/pytest           # 132 tests, no network
+python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
+.venv/bin/pytest           # 155 tests, no network
 ```
 
-Layout: `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
+Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
 execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
 `state.py` (SQLite), `watch.py`, `cli.py`.
