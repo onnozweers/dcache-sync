@@ -9,13 +9,32 @@ REST API and a WebDAV door directly, through
 in-memory stand-in that behaves like dCache where it matters, and the
 Ada adapter against recorded-style API responses. Both the sync and watch
 modes have been tried on a dCache test server (a `master` snapshot, December
-2026), but not yet in daily use. See "Checked on a real dCache" below.
+2026), and about 500 GB was synced with a production dCache, but it is not yet
+in daily use. See "Checked on a real dCache" below.
+
+## Installation
+
+You need Python 3.9 or newer and `git`. (On Debian and Ubuntu:
+`sudo apt install git python3-venv`.) This also installs ADA (dcache-pyclient):
+
+```
+python3 -m venv ~/.local/share/dcache-sync
+~/.local/share/dcache-sync/bin/pip install \
+       "dcache-sync[watch] @ git+https://github.com/onnozweers/dcache-sync.git"
+mkdir -p ~/.local/bin
+ln -s ~/.local/share/dcache-sync/bin/dcache-sync ~/.local/bin/
+```
+
+If the command `dcache-sync` is not found, log in again: `~/.local/bin` is
+usually added to your `PATH` then. `[watch]` adds `watchdog`, which notices
+local changes at once; without it, `watch` scans the local folder every 30 s.
+For `--tokenclient`, use `[watch,oidc-agent]`.
+
+To update, run the same `pip install` command with `--force-reinstall`.
 
 ## Usage
 
 ```
-pip install -e '.[watch]'          # watchdog is optional but recommended
-
 dcache-sync init ~/dCache /pnfs/example.org/data/users/alice/sync \
        --api https://dcache.example.org:3880/api/v1 --tokenclient surf --create
 dcache-sync status ~/dCache                 # dry run: what would happen
@@ -116,7 +135,8 @@ crash. Several computers can sync with the same dCache folder.
   The remaining time is an estimate from the amount of data, so it is too
   optimistic when many small files are still to come.
 * A transfer is broken off when the server sends nothing for 15 minutes
-  (`stall_timeout` in `config.json`), and then tried again. After an upload, large files get extra time, in case the pool reads the file again.
+  (`stall_timeout` in `config.json`), and then tried again. After an upload,
+  large files get extra time, in case the pool reads the file again.
 * After `kill -9` or a power failure, the next `sync` or `watch` removes its own
   unfinished temporary files, in dCache (`.dcache-sync-up-*`) and locally. Those
   of other computers are left alone; if such a computer never comes back,
@@ -168,10 +188,16 @@ login:
   file is on disk, and `watch` downloads it.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 
+On a production dCache, December 2026: about 500 GB, mostly files of about
+1 GB, at 26 MB/s. That was probably the limit of the network connection: 2
+transfers at a time were about as fast as 4. The computer was rebooted halfway,
+and `sync` continued afterwards. Transfers that failed because the network cable
+was unplugged were tried again at the end, and succeeded.
+
 Still to check:
 
-1. Trees with many more than 2000 folders or 1000 files, or hundreds of GB.
-2. A real laptop sleep. Only a deleted channel was tried.
+1. Trees with many more than 2000 folders or 1000 files.
+2. A real laptop sleep. (It was tried once, but the laptop had to be rebooted.)
 3. Other logins than netrc.
 4. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
