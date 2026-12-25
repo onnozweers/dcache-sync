@@ -123,12 +123,14 @@ class Executor:
                 self._give_up(action, exc, report)
         return report
 
-    def cancel(self) -> None:
-        """Stop as soon as possible: break off transfers too. May be called
-        from another thread; returns at once."""
+    def cancel(self, finish: bool = False) -> None:
+        """Stop as soon as possible: break off transfers too, unless
+        ``finish``: then only start no new ones. May be called from another
+        thread, also a second time; returns at once."""
         self._cancelled.set()
         self._stop.set()
-        self.remote.abort_transfers()
+        if not finish:
+            self.remote.abort_transfers()
 
     def _give_up(self, action: Action, exc: Exception, report: Report) -> None:
         report.errors.append((action, str(exc) or type(exc).__name__))
@@ -208,6 +210,8 @@ class Executor:
         """Decide what to do about an error. Raises if the round must stop."""
         if self._stop.is_set():
             logger.debug("Stopped: %s: %s", action.describe(), exc)
+            if classify(exc) is Kind.OFFLINE and not self.remote.is_online():
+                self.remote.abort_transfers()  # the others can't finish either
             return
         text = str(exc) or type(exc).__name__
         kind = classify(exc)
@@ -270,7 +274,10 @@ class Executor:
             same = cks.same(L.checksums, uploaded.checksums)
             if same is None and uploaded.checksums:
                 needed = tuple(x for x in cks.PREFERRED if x in uploaded.checksums)
-                same = cks.same(self.local.checksums_for(a.path, needed), uploaded.checksums)
+                # Not local.checksums_for(): this upload may still be finished
+                # after cancel().
+                same = cks.same(cks.compute(str(self.local.abs(a.path)), needed),
+                                uploaded.checksums)
             if same is False or uploaded.size != L.size:
                 raise RuntimeError("checksum of the uploaded file does not match; not used")
             if same is None:

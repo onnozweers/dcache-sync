@@ -32,6 +32,7 @@ class Remote(FakeRemote):
         self.hang = False
         self.hanging = 0
         self.aborted = threading.Event()
+        self.finish = threading.Event()      # ends the hanging normally
 
     def stat(self, rel):
         if self.error:
@@ -41,7 +42,8 @@ class Remote(FakeRemote):
     def _transfer(self):
         if self.hang:
             self.hanging += 1
-            assert self.aborted.wait(10), "not broken off"
+            assert wait_for(lambda: self.aborted.is_set() or self.finish.is_set()), \
+                "not broken off"
         if self.aborted.is_set():
             raise ConnectionError("connection closed")
 
@@ -181,6 +183,23 @@ def test_progress_in_numbers():
     assert info.files == 1 and info.speed == 0 and info.seconds_left is None
 
 
+def test_time_to_finish_the_running_transfers():
+    now = [0.0]
+    progress = Progress("Uploaded", 0, 10, 10_000, clock=lambda: now[0], kind="upload")
+    assert (progress.info().busy_files, progress.info().busy_seconds_left) == (0, 0)
+    progress.begin(1000)
+    assert progress.info().busy_seconds_left is None     # speed not known yet
+    other = threading.Thread(target=lambda: (progress.begin(600), progress.add(100)))
+    other.start()
+    other.join()
+    progress.add(300)
+    now[0] = 4
+    info = progress.info()
+    assert info.busy_files == 2 and info.speed == 100
+    assert info.busy_seconds_left == 12      # 700 + 500 bytes, not all 10 files
+    assert info.seconds_left == 96
+
+
 def test_progress_while_transferring(watching):
     remote = Remote()
     remote.hang = True
@@ -310,6 +329,83 @@ def test_connection_after_aborting():
         remote.webdav()                      # no new connection
     remote.allow_transfers()
     assert remote._webdav is None            # the next transfer makes a new one
+
+
+# ---- finishing the running transfers first ----
+
+@pytest.mark.parametrize("how", ["stop", "pause"])
+@pytest.mark.parametrize("direction", ["up", "down"])
+@pytest.mark.parametrize("transfers", [1, 2])
+def test_finish_running_transfers(watching, how, direction, transfers):
+    remote = Remote()
+    remote.hang = True
+    if direction == "down":
+        for i in range(6):
+            remote.write(f"r{i}", b"data")
+    w = watching(remote, files=6 if direction == "up" else 0, transfers=transfers).start()
+    assert wait_for(lambda: remote.hanging == transfers)
+    assert not w.watcher.finishing
+    getattr(w.watcher, how)(finish=True)
+    time.sleep(0.2)
+    assert w.watcher.finishing and w.phase is Phase.SYNCING
+    assert w.watcher.progress.busy_files == transfers
+    remote.finish.set()
+    assert w.reaches(Phase.STOPPED if how == "stop" else Phase.PAUSED)
+    assert not w.watcher.finishing and remote.hanging == transfers    # no new ones
+    done = remote.files if direction == "up" else list(w.root.glob("r*"))
+    assert len(done) == transfers and w.syncer.changes == transfers
+    if how == "pause":
+        w.watcher.resume()                   # and the rest follows
+        assert wait_for(lambda: len(remote.files) == 6 and w.syncer.changes == 6)
+
+
+def test_stop_at_once_after_all(watching):
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    w.watcher.stop(finish=True)
+    time.sleep(0.1)
+    assert w.thread.is_alive()
+    w.stop()
+    assert not remote.files
+
+
+def test_dcache_goes_away_while_finishing(watching):
+    """One transfer notices it; the other doesn't have to wait for its own
+    time limit."""
+    remote = Remote()
+    remote.hang = True
+    gone = threading.Event()
+    transfer = remote._transfer
+
+    def first_one_breaks():
+        if remote.hanging:
+            transfer()
+        remote.hanging += 1
+        assert gone.wait(10)
+        raise httpx.ReadError("connection lost")
+    remote._transfer = first_one_breaks
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    w.watcher.stop(finish=True)
+    remote.error = httpx.ConnectError("no route to host")
+    gone.set()
+    w.thread.join(3)
+    assert not w.thread.is_alive() and remote.aborted.is_set()
+    assert len(list(remote.uploads)) == 2    # to be removed next time
+
+
+def test_change_your_mind_about_pausing(watching):
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    w.watcher.pause(finish=True)
+    w.watcher.resume()
+    remote.finish.set()
+    assert wait_for(lambda: len(remote.files) == 6 and w.phase is Phase.IDLE)
+    assert Phase.PAUSED not in [s.phase for s in w.seen]
 
 
 # ---- many deletions ----

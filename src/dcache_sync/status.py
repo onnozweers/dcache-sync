@@ -68,3 +68,7 @@ class ProgressInfo:
     #: Bytes per second, lately.
     speed: float
     seconds_left: Optional[float]
+    #: The files being transferred right now, and how long it takes to finish
+    #: only these (None if the speed is not known yet).
+    busy_files: int = 0
+    busy_seconds_left: Optional[float] = None

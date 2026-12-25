@@ -112,6 +112,8 @@ class Progress:
         with self._lock:
             done = self.size + sum(n for n, _ in self._busy.values())
             files, total_files, total = self.files, self.total_files, self.total_size
+            busy = len(self._busy)
+            busy_left = sum(size - n for n, size in self._busy.values())
             now = self._clock()
             self._samples.append((now, done))
             while len(self._samples) > 2 and now - self._samples[0][0] > INFO_WINDOW:
@@ -121,7 +123,8 @@ class Progress:
         known = total_files is not None
         return ProgressInfo(
             self.kind, files, done, total_files, total if known else None, speed,
-            max(0, total - done) / speed if known and speed > 0 else None)
+            max(0, total - done) / speed if known and speed > 0 else None,
+            busy, busy_left / speed if speed > 0 else 0.0 if not busy_left else None)
 
     def report(self) -> str:
         with self._lock:

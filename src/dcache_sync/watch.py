@@ -372,6 +372,7 @@ class Watcher:
         self.stopping = threading.Event()
         self._not_paused = threading.Event()
         self._not_paused.set()
+        self._finishing = False
         self._full_needed = True                    # nothing is known yet
         #: The answer to a MassDelete question: whether to delete.
         self._answer: Optional[tuple[MassDelete, bool]] = None
@@ -391,19 +392,27 @@ class Watcher:
         called about every second."""
         return self.syncer.progress
 
-    def stop(self) -> None:
+    @property
+    def finishing(self) -> bool:
+        """Whether it will stop or pause after the running transfers. Then
+        ``progress.busy_seconds_left`` tells how long that takes."""
+        return self._finishing and self.syncer.cancelled.is_set()
+
+    def stop(self, finish: bool = False) -> None:
         """Stop soon. Running transfers are broken off, and start again from
-        the beginning next time."""
+        the beginning next time; with ``finish``, they are finished first. To
+        stop at once after all, call it again without ``finish``."""
         self.stopping.set()
         self._not_paused.set()
-        self._interrupt()
+        self._interrupt(finish)
 
-    def pause(self) -> None:
-        """Do nothing until ``resume()``. Breaks off running transfers."""
+    def pause(self, finish: bool = False) -> None:
+        """Do nothing until ``resume()``. For ``finish``, see ``stop()``."""
         self._not_paused.clear()
-        self._interrupt()
+        self._interrupt(finish)
 
     def resume(self) -> None:
+        """Go on. Also possible before the running transfers are finished."""
         self._not_paused.set()
 
     def confirm_deletes(self, question: MassDelete) -> None:
@@ -417,8 +426,9 @@ class Watcher:
         self._answer = (question, False)
         self.queue.put(FULL)
 
-    def _interrupt(self) -> None:
-        self.syncer.cancel()
+    def _interrupt(self, finish: bool) -> None:
+        self._finishing = finish
+        self.syncer.cancel(finish)
         self.queue.put(LOCAL)  # in case it's waiting for changes
 
     def _ready(self) -> bool:

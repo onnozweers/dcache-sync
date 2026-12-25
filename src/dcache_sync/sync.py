@@ -96,13 +96,15 @@ class Syncer:
 
     # ---- for another thread ----
 
-    def cancel(self) -> None:
-        """Break off the running round, which then raises Stopped. Returns
-        at once. (A request that dCache doesn't answer is not broken off.)"""
+    def cancel(self, finish: bool = False) -> None:
+        """Break off the running round, which then raises Stopped. With
+        ``finish``, the files that are being transferred are finished first.
+        Returns at once. (A request that dCache doesn't answer is not broken
+        off.)"""
         self.cancelled.set()
         executor = self._executor
         if executor is not None:
-            executor.cancel()
+            executor.cancel(finish)
 
     @property
     def progress(self) -> Optional[ProgressInfo]:
