@@ -176,6 +176,8 @@ login:
   (`transfers` in `config.json`): uploading took 322, 55 and 31 s,
   downloading 262, 45 and 26 s. With files of 250 MB the network was the
   limit, at about 11 MB/s.
+* Making 190 folders in dCache took 33 s one at a time, and 4 s with 8 at a time
+  (`api_concurrency`).
 * Ctrl-C during large transfers stops at once, leaves no temporary files, and
   the next `sync` continues with the files that weren't finished.
 * When the connection is cut during uploads, `sync` waits, continues when it is
@@ -263,7 +265,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 155 tests, no network
+.venv/bin/pytest           # 160 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

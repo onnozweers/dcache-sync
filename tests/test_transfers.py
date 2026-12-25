@@ -119,6 +119,8 @@ def test_ctrl_c_breaks_off_transfers_and_cleans_up(tmp_path, monkeypatch):
     remote = SlowRemote()
     a, s = make(tmp_path, "a", remote, 2)
     fill(a)
+    for i in range(3):
+        remote.mkdir(f"d{i}/e")              # that isn't what is interrupted here
     busy = threading.Barrier(3)
 
     def endless(rel):

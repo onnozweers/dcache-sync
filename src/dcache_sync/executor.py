@@ -1,8 +1,8 @@
 """Carry out a plan, carefully.
 
-Uploads and downloads run a few at a time, in threads. Everything else
-(renames, deletions, conflicts, folders) is done one by one, and never
-at the same time as transfers.
+Uploads and downloads run a few at a time, in threads, and so does making
+folders in dCache. Everything else (renames, deletions, conflicts) is done
+one by one. Different kinds of actions are never done at the same time.
 
 Every destructive step is preceded by a last check that the file is
 still what the scan saw; if not, the action is skipped and the next
@@ -27,7 +27,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from itertools import groupby
-from typing import Optional
+from typing import Callable, Optional
 
 from dcache_sync import checksum as cks
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, StorageFull, classify
@@ -136,13 +136,23 @@ class Executor:
         logger.error("Failed: %s: %s", action.describe(), report.errors[-1][1])
 
     def _carry_out(self, kind: str, actions: list[Action], report: Report) -> None:
-        """Actions that are done one by one. For the progress, each counts
-        as 1 byte. (Not in the log: each action is there already.)"""
+        """All actions that aren't transfers. For the progress, each counts
+        as 1 byte. (Not in the log: each action is there already.)
+
+        Folders in dCache are made several at a time, but a folder only when
+        the folder that it's in has been made: one level after the other."""
+        def depth(action: Action) -> int:
+            return action.path.count("/")
         with Progress("", 0, len(actions), len(actions), kind=kind) as progress:
             self.progress = progress
             try:
-                for action in actions:
-                    self._attempt_counted(action, report, 1)
+                if kind == "mkdir_remote":
+                    for _, level in groupby(sorted(actions, key=depth), key=depth):
+                        self._run_parallel(list(level), report, self.remote.concurrency,
+                                           lambda action: 1)
+                else:
+                    for action in actions:
+                        self._attempt_counted(action, report, 1)
             finally:
                 self.progress = None
 
@@ -153,11 +163,7 @@ class Executor:
             self.progress = progress
             self.remote.on_transfer = progress.add
             try:
-                if self.transfers > 1 and len(actions) > 1:
-                    self._run_parallel(actions, report)
-                else:
-                    for action in actions:
-                        self._attempt_counted(action, report, _size(action))
+                self._run_parallel(actions, report, self.transfers, _size)
             finally:
                 self.progress = None
                 self.remote.on_transfer = None
@@ -170,10 +176,16 @@ class Executor:
         finally:
             self.progress.end(ok)
 
-    def _run_parallel(self, actions: list[Action], report: Report) -> None:
-        pool = ThreadPoolExecutor(min(self.transfers, len(actions)), "dcache-sync-transfer")
+    def _run_parallel(self, actions: list[Action], report: Report, workers: int,
+                      size: Callable[[Action], int]) -> None:
+        workers = min(workers, len(actions))
+        if workers <= 1:
+            for action in actions:
+                self._attempt_counted(action, report, size(action))
+            return
+        pool = ThreadPoolExecutor(workers, "dcache-sync-transfer")
         try:
-            for future in as_completed([pool.submit(self._attempt_counted, a, report, _size(a))
+            for future in as_completed([pool.submit(self._attempt_counted, a, report, size(a))
                                         for a in actions]):
                 future.result()  # raises fatal errors
         except BaseException as exc:

@@ -54,7 +54,7 @@ class Config:
     max_delete_fraction: float = 0.3
 
     #: Number of dCache API requests to send at the same time, for listing
-    #: directories and subscribing to events.
+    #: and making directories, and subscribing to events.
     api_concurrency: int = 8
     #: Number of files to upload or download at the same time.
     transfers: int = 4

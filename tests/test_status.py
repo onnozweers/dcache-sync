@@ -185,6 +185,7 @@ def test_progress_in_numbers():
 
 def test_progress_while_making_folders(watching):
     remote, seen = Remote(), []
+    remote.concurrency = 1                   # so that the numbers are certain
     w = watching(remote)
     mkdir = remote.mkdir
 
