@@ -132,12 +132,17 @@ class Syncer:
         local_snap = self.local.scan(self.state)
         if full_remote_scan or self.remote_snap is None:
             self.scan_remote()
+        base = self.state.base()
         p = plan(
-            local_snap, self.remote_snap, self.state.base(),
+            local_snap, self.remote_snap, base,
             local_digest=self.local.checksums_for,
             case_insensitive=CASE_INSENSITIVE,
             name_problem=name_problem,
         )
+        p.recent = sorted(
+            path for path in local_snap.recent
+            if path not in base or path not in local_snap.entries
+            or base[path].local_mtime_ns != local_snap.entries[path].mtime_ns)
         return p, local_snap
 
     def check_limits(self, p: Plan) -> None:

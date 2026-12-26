@@ -511,7 +511,7 @@ class Watcher:
             if work or report.errors:
                 logger.info("Sync round: %d change(s), %d error(s), %d postponed.",
                             work, len(report.errors), len(report.retry))
-            if report.retry:
+            if report.retry or result.plan.recent:
                 self.queue.put(LOCAL)  # try again soon
             self._retry_soon = bool(report.errors) or any(
                 skip.reason == UNAVAILABLE for skip in result.plan.skipped)

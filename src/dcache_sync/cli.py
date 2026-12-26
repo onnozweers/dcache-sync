@@ -96,9 +96,15 @@ def print_skipped(plan: Plan) -> None:
         print(f"  {'skipped':24} {skip.path}  ({skip.reason})")
 
 
+def print_recent(plan: Plan) -> None:
+    if plan.recent:
+        print(f"{len(plan.recent)} file(s) changed just now, maybe they are still being "
+              "written. Run it again to sync them.")
+
+
 def print_plan(plan: Plan, verbose: bool) -> None:
     work = plan.work
-    if not work and not plan.skipped:
+    if not work and not plan.skipped and not plan.recent:
         print("Everything is in sync.")
         return
     for action in work:
@@ -107,6 +113,7 @@ def print_plan(plan: Plan, verbose: bool) -> None:
     counts = Counter(a.kind for a in work)
     print(", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items()) or "no changes",
           f"; {len(plan.skipped)} skipped" if plan.skipped else "")
+    print_recent(plan)
 
 
 def cmd_status(args) -> int:
@@ -149,6 +156,7 @@ def cmd_sync(args) -> int:
           + (f", {len(rep.retry)} postponed to the next round" if rep.retry else "")
           + (f", {len(result.plan.skipped)} skipped" if result.plan.skipped else "")
           + (f", {len(rep.errors)} FAILED" if rep.errors else "") + ".")
+    print_recent(result.plan)
     for action, msg in rep.errors:
         print(f"  failed: {action.path}: {msg}", file=sys.stderr)
     return 1 if rep.errors else 0

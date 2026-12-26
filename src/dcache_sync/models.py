@@ -58,6 +58,8 @@ class Snapshot:
     entries: dict[str, Entry] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     unstable: set[str] = field(default_factory=set)
+    #: Those of ``unstable`` that only changed too recently.
+    recent: set[str] = field(default_factory=set)
 
     def is_uncertain(self, path: str) -> bool:
         """True if this path or one of its parents could not be scanned."""

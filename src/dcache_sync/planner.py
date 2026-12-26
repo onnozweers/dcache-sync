@@ -78,6 +78,8 @@ class Skip:
 class Plan:
     actions: list[Action] = field(default_factory=list)
     skipped: list[Skip] = field(default_factory=list)
+    #: Local files that changed too recently to sync them now.
+    recent: list[str] = field(default_factory=list)
 
     def of(self, *kinds: str) -> list[Action]:
         return [a for a in self.actions if a.kind in kinds]

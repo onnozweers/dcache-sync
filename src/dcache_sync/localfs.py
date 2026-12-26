@@ -160,8 +160,10 @@ class LocalFS:
             if not child.is_file(follow_symlinks=False):
                 continue  # sockets, devices, fifos
             fileid = f"{st.st_dev}:{st.st_ino}"
-            if now - st.st_mtime < self.settle_time:
+            # A time far in the future says nothing: the clock has been wrong.
+            if abs(now - st.st_mtime) < self.settle_time:
                 snap.unstable.add(rel)  # probably still being written
+                snap.recent.add(rel)
                 logger.debug("'%s' changed very recently; leaving it for the next round.", rel)
             sums = state.cached_checksums(rel, st.st_size, st.st_mtime_ns, fileid)
             if sums is None or "adler32" not in sums:

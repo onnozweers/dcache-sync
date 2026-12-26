@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -49,6 +50,62 @@ def test_skipped_files_are_listed_once(tmp_path, monkeypatch, capsys, caplog):
     assert "5 skipped" in out and "run4.tar" not in out
     assert cli.main(["-v", "sync", str(root)]) == 0
     assert capsys.readouterr().out.count("run4.tar") == 1
+
+
+def test_files_that_changed_just_now(tmp_path, monkeypatch, capsys):
+    root, remote = setup(tmp_path, monkeypatch)
+    config = Config.load(root)
+    config.settle_time = 1000
+    config.save(root)
+    old = time.time() - 5000
+    (root / "old.txt").write_text("old")
+    os.utime(root / "old.txt", (old, old))
+    for name in ("new1.txt", "new2.txt"):
+        (root / name).write_text("new")
+    for command in ("status", "sync"):
+        assert cli.main([command, str(root)]) == 0
+        assert "2 file(s) changed just now" in capsys.readouterr().out
+    assert list(remote.files) == ["old.txt"]
+    os.utime(root / "new1.txt", (old, old))
+    (root / "new2.txt").unlink()
+    assert cli.main(["sync", str(root)]) == 0
+    assert "just now" not in capsys.readouterr().out
+    # A new time, but no change: that's nothing to tell.
+    assert cli.main(["status", str(root)]) == 0
+    assert "Everything is in sync." in capsys.readouterr().out
+
+
+def test_file_from_the_future_is_synced(tmp_path, monkeypatch):
+    """The clock was wrong when it was written."""
+    root, remote = setup(tmp_path, monkeypatch)
+    config = Config.load(root)
+    config.settle_time = 2
+    config.save(root)
+    (root / "a.txt").write_text("a")
+    later = time.time() + 7200
+    os.utime(root / "a.txt", (later, later))
+    assert cli.main(["sync", str(root)]) == 0
+    assert list(remote.files) == ["a.txt"]
+
+
+def test_watch_syncs_a_file_written_just_before_it_started(tmp_path):
+    root = tmp_path / "box"
+    root.mkdir()
+    config = Config(remote_root="/x", settle_time=0.5, debounce=0.1)
+    config.save(root)
+    remote = FakeRemote()
+    (root / "a.txt").write_text("a")
+    watcher = Watcher(Syncer(root, config, remote))
+    thread = threading.Thread(target=watcher.run)
+    thread.start()
+    try:
+        end = time.time() + 5
+        while not remote.files and time.time() < end:
+            time.sleep(0.02)
+    finally:
+        watcher.stop()
+        thread.join(5)
+    assert list(remote.files) == ["a.txt"]
 
 
 def test_sync_from_subfolder_finds_root(tmp_path, monkeypatch, capsys):
