@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 
 from dcache_sync.config import Config
+from dcache_sync.context import set_folder
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Status
@@ -57,6 +58,8 @@ class Folder(QObject):
         # What the user wants, also while there is no Watcher.
         self._paused = False
         self._stopping = False
+        self._restarting = False
+        self._changes: list[Callable[[], None]] = []
         # Signals from another thread arrive in the main thread.
         self._status_from_thread.connect(self._set_status)
         self._ended_in_thread.connect(self._on_ended)
@@ -119,16 +122,47 @@ class Folder(QObject):
             self.ended.emit()
         self._refresh()
 
+    def restart(self, finish: bool = False, change: Callable[[], None] = lambda: None) -> None:
+        """Stop, call ``change()`` when nothing is running, and start again."""
+        if self._stopping:
+            return
+        self._retry.stop()
+        self._changes.append(change)
+        if self.running:
+            self._restarting = True
+            with self._lock:
+                if self._watcher is not None:
+                    self._watcher.stop(finish)
+            self._refresh()
+            return
+        self._make_changes()
+        if not self._paused:
+            self._set_status(Status(Phase.STARTING))
+            self.start()
+
+    def _make_changes(self) -> None:
+        changes, self._changes = self._changes, []
+        for change in changes:
+            change()
+
     def stop_now(self) -> None:
         """Don't finish the current files after all."""
         if self._stopping:
             self.stop()
+        elif self._restarting:
+            self.restart()
         else:
             self.pause()
 
     def open(self) -> None:
         """Show it in the file manager."""
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
+
+    @property
+    def name(self) -> str:
+        """Where it is, as short as possible."""
+        home = Path.home()
+        return f"~/{self.root.relative_to(home)}" if home in self.root.parents else str(self.root)
 
     @property
     def running(self) -> bool:
@@ -169,12 +203,18 @@ class Folder(QObject):
     def _on_ended(self, status: Optional[Status]) -> None:
         self._thread = None
         self._poll.stop()
+        self._make_changes()
         if self._stopping:
             self._set_status(Status(Phase.STOPPED))
             self.ended.emit()
             return
+        restarting, self._restarting = self._restarting, False
         if self._paused:
             self._set_status(Status(Phase.PAUSED))
+            return
+        if restarting:
+            self._set_status(Status(Phase.STARTING))
+            self.start()
             return
         # It couldn't start, or there is a bug. Maybe it works later.
         self._set_status(status or Status(Phase.ERROR))
@@ -184,6 +224,7 @@ class Folder(QObject):
 
     def _run(self) -> None:
         problem: Optional[Status] = None
+        set_folder(str(self.root))
         try:
             config = Config.load(self.root)
             self.remote_root, self.remote_trash = config.remote_root, config.remote_trash
@@ -210,7 +251,7 @@ class Folder(QObject):
         watcher.on_status = self._status_from_thread.emit
         with self._lock:
             # The user may have clicked while we were starting.
-            if self._stopping:
+            if self._stopping or self._restarting:
                 return
             if self._paused:
                 watcher.pause()

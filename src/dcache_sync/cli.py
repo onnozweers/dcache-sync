@@ -15,8 +15,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from dcache_sync import __version__
-from dcache_sync.config import META_DIR, Config
+from dcache_sync import __version__, setup
+from dcache_sync.config import Config
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.planner import Plan
@@ -68,25 +68,16 @@ def cmd_init(args) -> int:
         tokenclient=args.tokenclient, netrc=args.netrc, proxy=args.proxy,
         webdav_door=args.door, use_events=not args.no_events,
     )
-    remote = connect(config)  # fails early on bad API URL or credentials
     try:
-        entry = remote.stat("")
-        if entry is None:
-            if not args.create:
-                raise SystemExit(
-                    f"dCache folder '{remote_root}' does not exist. "
-                    "Add --create to create it.")
-            remote.mkdir("")
-        elif not entry.is_dir:
-            raise SystemExit(f"'{remote_root}' in dCache is a file, not a folder.")
-        whoami = remote.client.whoami()
-    finally:
-        remote.close()
-    root.mkdir(parents=True, exist_ok=True)
-    (root / META_DIR).mkdir(mode=0o700, exist_ok=True)
-    config.save(root)
+        username, exists = setup.check_connection(config, connect, args.create)
+    except setup.SetupError as exc:
+        raise SystemExit(str(exc)) from None
+    if not exists:
+        raise SystemExit(
+            f"dCache folder '{remote_root}' does not exist. Add --create to create it.")
+    setup.save(root, config)
     print(f"dcache-sync folder set up: {root}  <->  dCache {remote_root}"
-          + (f"  (as {whoami.username})" if whoami.username else ""))
+          + (f"  (as {username})" if username else ""))
     print("Next: 'dcache-sync status' to see what the first sync will do, then 'dcache-sync sync'.")
     return 0
 

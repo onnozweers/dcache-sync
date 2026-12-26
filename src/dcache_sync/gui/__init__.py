@@ -2,7 +2,10 @@
 
 * ``app.py``: the ``dcache-sync-gui`` command, starting and quitting.
 * ``folder.py``: runs a Watcher in a thread, for one folder.
-* ``window.py``, ``tray.py``: what you see.
+* ``window.py``, ``tray.py``, ``notify.py``: what you see.
+* ``activity.py``, ``settings.py``, ``log.py``: the other tabs.
+* ``add.py``, ``login.py``, ``deletes.py``: dialogs, and parts of them.
+* ``jobs.py``: work that takes a while, apart from syncing.
 * ``texts.py``, ``icons.py``: how a status is shown.
 
 Texts are in English, and can be translated with Qt's own tools: they all go

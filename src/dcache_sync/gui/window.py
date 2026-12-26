@@ -1,4 +1,4 @@
-"""The window, with its Status tab."""
+"""The window, and its Status tab."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from typing import Callable, Optional
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea,
-    QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QScrollArea, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from dcache_sync.gui import texts
@@ -16,6 +16,8 @@ from dcache_sync.gui.activity import ActivityTab
 from dcache_sync.gui.deletes import DeletesDialog, confirm
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.icons import status_icon
+from dcache_sync.gui.log import LogTab
+from dcache_sync.gui.settings import SettingsTab
 from dcache_sync.gui.texts import tr
 from dcache_sync.status import MassDelete, Phase
 
@@ -29,6 +31,10 @@ class FolderCard(QFrame):
     pause_clicked = Signal()
     #: Show which files are not synced.
     problems_wanted = Signal()
+    settings_wanted = Signal()
+    log_wanted = Signal()
+    remove_wanted = Signal()
+    clicked = Signal()
 
     def __init__(self, folder: Folder) -> None:
         super().__init__()
@@ -72,6 +78,17 @@ class FolderCard(QFrame):
         self.dialog: Optional[DeletesDialog] = None
         self.box: Optional[QMessageBox] = None
 
+        self.more_button = QToolButton()
+        self.more_button.setText(tr("More"))
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.more_button)
+        menu.addAction(tr("Settings"), self.settings_wanted.emit)
+        menu.addAction(tr("Show log"), self.log_wanted.emit)
+        menu.addSeparator()
+        self.remove_action = menu.addAction(tr("Stop syncing this folder…"),
+                                            self.remove_wanted.emit)
+        self.more_button.setMenu(menu)
+
         text = QVBoxLayout()
         text.addWidget(self.name)
         text.addWidget(self.remote)
@@ -87,6 +104,7 @@ class FolderCard(QFrame):
         buttons.addWidget(self.restore_button)
         buttons.addWidget(self.delete_button)
         buttons.addStretch()
+        buttons.addWidget(self.more_button)
         text.addSpacing(6)
         text.addLayout(buttons)
         layout = QHBoxLayout(self)
@@ -95,6 +113,10 @@ class FolderCard(QFrame):
         layout.addLayout(text, stretch=1)
         folder.changed.connect(self.refresh)
         self.refresh()
+
+    def mousePressEvent(self, event) -> None:
+        self.clicked.emit()
+        super().mousePressEvent(event)
 
     # ---- many deletions ----
 
@@ -161,6 +183,7 @@ class FolderCard(QFrame):
             self.bar.setValue(int(1000 * progress.fraction))
         self.pause_button.setText(tr("Resume") if folder.paused else tr("Pause"))
         self.pause_button.setEnabled(status.phase is not Phase.STOPPED)
+        self.remove_action.setEnabled(status.phase is not Phase.STOPPED)
         self.stop_button.setVisible(finishing)
         asking = status.phase is Phase.CONFIRM and status.question is not None
         self.show_button.setVisible(
@@ -175,39 +198,110 @@ class FolderCard(QFrame):
 class Window(QTabWidget):
     #: The user closes the window while there is no tray icon.
     quit_wanted = Signal()
+    add_wanted = Signal()
+    remove_wanted = Signal(object)           # with a Folder, as the next one
+    pause_wanted = Signal(object)
 
-    def __init__(self, folders: list[Folder], has_tray: bool) -> None:
+    def __init__(self, has_tray: bool, connect: Callable, log: LogTab) -> None:
         super().__init__()
         self.has_tray = has_tray
         self.setWindowTitle("dcache-sync")
-        self.resize(720, 420)
-        self.cards = [FolderCard(f) for f in folders]
+        self.resize(760, 520)
+        self.cards: list[FolderCard] = []
         page = QWidget()
-        column = QVBoxLayout(page)
-        for card in self.cards:
-            column.addWidget(card)
-        if not folders:
-            hint = QLabel(tr(
-                "There is no folder to sync yet. Set one up in a terminal:\n\n"
-                "    dcache-sync init <local folder> <dCache folder>\n\n"
-                "Then start this program with that folder:\n\n"
-                "    dcache-sync-gui <local folder>"))
-            hint.setTextFormat(Qt.TextFormat.PlainText)
-            hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            column.addWidget(hint)
-        column.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidget(page)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.addTab(scroll, tr("Status"))
-        self.activity = ActivityTab(folders)
+        self._column = QVBoxLayout(page)
+        self.hint = QLabel(tr("There is no folder to sync yet."))
+        self._column.addWidget(self.hint)
+        self.add_button = QPushButton(tr("Add folder…"))
+        self.add_button.clicked.connect(self.add_wanted)
+        row = QHBoxLayout()
+        row.addWidget(self.add_button)
+        row.addStretch()
+        self._column.addLayout(row)
+        self._column.addStretch()
+        self.status = QScrollArea()
+        self.status.setWidget(page)
+        self.status.setWidgetResizable(True)
+        self.status.setFrameShape(QFrame.Shape.NoFrame)
+        self.activity = ActivityTab()
+        self.settings = SettingsTab(connect)
+        self.log = log
+        self.addTab(self.status, tr("Status"))
         self.addTab(self.activity, tr("Activity"))
-        for card in self.cards:
-            card.problems_wanted.connect(self.show_activity)
+        self.addTab(self.settings, tr("Settings"))
+        self.addTab(self.log, tr("Log"))
+        #: Which folder the other tabs are about. Status always shows all.
+        self.chooser = QComboBox()
+        self.chooser.addItem(tr("All folders"), None)
+        self.chooser.currentIndexChanged.connect(self._on_chosen)
+        self.setCornerWidget(self.chooser)
+        self.currentChanged.connect(lambda _: self._show_chooser())
+        self._show_chooser()
 
-    def show_activity(self) -> None:
-        self.setCurrentWidget(self.activity)
+    # ---- folders ----
+
+    @property
+    def folders(self) -> list[Folder]:
+        return [card.folder for card in self.cards]
+
+    @property
+    def chosen(self) -> Optional[Folder]:
+        """None: all."""
+        index = self.chooser.currentIndex() - 1
+        return self.cards[index].folder if index >= 0 else None
+
+    def add_folder(self, folder: Folder) -> None:
+        card = FolderCard(folder)
+        self.cards.append(card)
+        self._column.insertWidget(len(self.cards), card)      # after the hint
+        card.pause_clicked.connect(lambda: self.pause_wanted.emit(folder))
+        card.remove_wanted.connect(lambda: self.remove_wanted.emit(folder))
+        card.clicked.connect(lambda: self.choose(folder))
+        for signal, tab in ((card.problems_wanted, self.activity),
+                            (card.settings_wanted, self.settings), (card.log_wanted, self.log)):
+            signal.connect(lambda tab=tab: self.show_tab(tab, folder))
+        self.activity.add(folder)
+        self.settings.add(folder)
+        self.chooser.addItem(folder.name)
+        self._folders_changed()
+
+    def remove_folder(self, folder: Folder) -> None:
+        if self.chosen is folder:
+            self.choose(None)
+        index = self.folders.index(folder)
+        card = self.cards.pop(index)
+        self._column.removeWidget(card)
+        card.hide()
+        card.deleteLater()
+        self.activity.remove(folder)
+        self.settings.remove(folder)
+        self.chooser.removeItem(index + 1)
+        self._folders_changed()
+
+    def _folders_changed(self) -> None:
+        self.hint.setVisible(not self.cards)
+        self._show_chooser()
+        self._on_chosen()
+
+    def _show_chooser(self) -> None:
+        self.chooser.setVisible(len(self.cards) > 1 and self.currentWidget() is not self.status)
+
+    def _on_chosen(self, _index: int = 0) -> None:
+        folder = self.chosen
+        self.activity.show_folder(folder)
+        self.log.show_folder(folder.root if folder else None,
+                             names=folder is None and len(self.cards) > 1)
+        # With one folder, there is nothing to choose.
+        self.settings.show_folder(self.folders[0] if len(self.cards) == 1 else folder)
+
+    def choose(self, folder: Optional[Folder]) -> None:
+        self.chooser.setCurrentIndex(self.folders.index(folder) + 1 if folder else 0)
+
+    def show_tab(self, tab: QWidget, folder: Optional[Folder] = None) -> None:
+        self.choose(folder)
+        self.setCurrentWidget(tab)
+
+    # ---- the window itself ----
 
     def bring_up(self) -> None:
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)

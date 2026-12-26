@@ -12,6 +12,7 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from dcache_sync.context import inherit
 from dcache_sync.status import ProgressInfo
 
 logger = logging.getLogger("dcache_sync.progress")
@@ -111,9 +112,11 @@ class Progress:
         self._samples = deque([(clock(), 0, 0)])    # as _history, for info()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._inherit: Callable[[], None] = lambda: None
 
     def __enter__(self) -> "Progress":
         if self.interval > 0:
+            self._inherit = inherit()
             self._thread = threading.Thread(target=self._run, daemon=True,
                                             name="dcache-sync-progress")
             self._thread.start()
@@ -125,6 +128,7 @@ class Progress:
             self._thread.join()
 
     def _run(self) -> None:
+        self._inherit()
         for _ in range(FIRST_REPORTS):
             if self._stop.wait(min(self.interval, FIRST_INTERVAL)):
                 return

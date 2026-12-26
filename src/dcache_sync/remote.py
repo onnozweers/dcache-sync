@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from dcache_sync.checksum import DCACHE_NAMES
 from dcache_sync.connections import hang_up
+from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.models import Entry, Snapshot, parent_of
 
@@ -50,7 +51,8 @@ def parallel_map(func: Callable[[str], Any], items: Sequence[str], workers: int)
     """
     if workers <= 1 or len(items) <= 1:
         return [func(i) for i in items]
-    with ThreadPoolExecutor(min(workers, len(items)), "dcache-sync-api") as pool:
+    with ThreadPoolExecutor(min(workers, len(items)), "dcache-sync-api",
+                            initializer=inherit()) as pool:
         return list(pool.map(func, items))
 
 
@@ -105,6 +107,10 @@ class Remote(ABC):
 
     def close(self) -> None:
         pass
+
+    def username(self) -> str:
+        """Who we are for dCache, if known."""
+        return ""
 
     def abort_transfers(self) -> None:
         """Break off running uploads and downloads; they raise an error.
@@ -465,6 +471,9 @@ class AdaRemote(Remote):
 
     def mkdir(self, rel: str) -> None:
         self.client.namespace.mkdir(self.full(rel), recursive=True)
+
+    def username(self) -> str:
+        return self.client.whoami().username or ""
 
     def check_auth(self) -> None:
         # Ada raises AdaTokenExpiredError when a token expires within 60 s,

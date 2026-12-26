@@ -49,7 +49,7 @@ def test_changes_are_listed_newest_first(app):  # noqa: F811
     assert tab.changes.rows[0].cells[1:3] == ("Renamed in dCache", "0.txt → new name.txt")
     (root / "1.txt").unlink()
     assert wait_for(lambda: len(tab.changes.rows) == 4)
-    assert tab.changes.rows[0].cells[1:] == ("Deleted in dCache", "1.txt", "")
+    assert tab.changes.rows[0].cells[1:4] == ("Deleted in dCache", "1.txt", "")
     assert tab.changes.rows[-1].cells[3] == "0.0 kB"
 
 
@@ -103,7 +103,7 @@ def test_reading_older_changes(app):  # noqa: F811
     """They stay in view when there are new ones."""
     a = app(start=False)
     a.window.show()
-    a.window.show_activity()
+    a.window.show_tab(a.window.activity)
     tab, folder = a.window.activity, a.folders[0]
 
     def add(kind, n):
@@ -280,4 +280,4 @@ def test_activity_is_not_lost_at_the_end(app):  # noqa: F811
     a.folders[0]._new.append(Activity("upload", "last.txt", size=10**6))
     a.stop_now()
     assert wait_for(lambda: a.quits)
-    assert a.window.activity.changes.rows[0].cells[2:] == ("last.txt", "1.0 MB")
+    assert a.window.activity.changes.rows[0].cells[2:4] == ("last.txt", "1.0 MB")

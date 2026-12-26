@@ -46,12 +46,17 @@ There is also a window with a tray icon (Linux; Python 3.10 or newer). Install i
 with `[gui]` instead of `[watch]`, and start it with:
 
 ```
-dcache-sync-gui ~/dCache                    # next time, the folder is not needed
+dcache-sync-gui
 ```
+
+"Add folder" sets up a folder, like `init`, and shows what the first sync will do
+before it starts. You can have several. A folder that was set up in the terminal
+can be added too: `dcache-sync-gui ~/dCache`.
 
 The Activity tab shows what was synced, and what could not be synced and why. You
 get a notification for a conflict, a rejected login, a full disk or quota, and
-when many files would be deleted; then you can delete or restore them.
+when many files would be deleted; then you can delete or restore them. The log is
+also kept in `~/.local/state/dcache-sync/gui.log`.
 
 It does the same as `watch`, so don't run both. Syncing goes on when you close the
 window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
@@ -159,8 +164,8 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* The window with the tray icon is new, and works for one folder that was set up
-  with `dcache-sync init`. More is being worked on.
+* The window with the tray icon is new. It doesn't start by itself yet when you
+  log in.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
@@ -271,7 +276,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 195 tests, no network
+.venv/bin/pytest           # 222 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

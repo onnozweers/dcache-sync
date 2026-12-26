@@ -112,29 +112,32 @@ def clock(when: float) -> str:
     return time.strftime("%H:%M:%S" if then[:3] == now[:3] else "%Y-%m-%d %H:%M", then)
 
 
-def change_row(root: Path, a: Activity) -> Row:
+def change_row(folder: Folder, a: Activity) -> Row:
     name = a.path
     if a.kind == "conflict":
         name = tr("{path} (your version is now {other})", path=a.path, other=a.other)
     elif a.other:
         name = f"{a.other} → {a.path}"
     return Row((clock(a.when), texts.change(a.kind), name,
-                "" if a.size is None else format_size(a.size)),
-               root / a.path, a.kind == "conflict")
+                "" if a.size is None else format_size(a.size), folder.name),
+               folder.root / a.path, a.kind == "conflict")
 
 
 class ActivityTab(QWidget):
-    def __init__(self, folders: list[Folder]) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.folders = folders
+        self.folders: list[Folder] = []
+        self._chosen: Optional[Folder] = None
         self._shown: list = []
-        self.problems = Rows([tr("File"), tr("Reason")])
-        self.changes = Rows([tr("Time"), tr("Change"), tr("File"), tr("Size")])
+        #: All changes, newest first, also those that are not shown now.
+        self._all: list[tuple[Folder, Row]] = []
+        self.problems = Rows([tr("File"), tr("Reason"), tr("Folder")])
+        self.changes = Rows([tr("Time"), tr("Change"), tr("File"), tr("Size"), tr("Folder")])
         self.problems_title = QLabel()
         self.changes_title = QLabel()
-
         self.newest_button = QPushButton(tr("Show newest"))
-        self.changes_view = make_list(self.changes, [130, 170, 0, 80], 2)
+        self.problems_view = make_list(self.problems, [260, 0, 140], 1)
+        self.changes_view = make_list(self.changes, [130, 170, 0, 80, 140], 2)
         self._bar = self.changes_view.verticalScrollBar()
         self.newest_button.clicked.connect(self.changes_view.scrollToTop)
         self._bar.valueChanged.connect(self._on_scroll)
@@ -151,7 +154,7 @@ class ActivityTab(QWidget):
             layout.addLayout(top)
             layout.addWidget(view)
             return widget
-        self.problems_part = part(self.problems_title, make_list(self.problems, [260, 0], 1))
+        self.problems_part = part(self.problems_title, self.problems_view)
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.problems_part)
@@ -160,15 +163,41 @@ class ActivityTab(QWidget):
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 2)
         QVBoxLayout(self).addWidget(splitter)
-        for folder in folders:
-            folder.changed.connect(self.refresh)
-            folder.activity.connect(lambda new, f=folder: self._add(f, new))
+        self.show_folder(None)
+
+    # ---- which folders ----
+
+    def add(self, folder: Folder) -> None:
+        self.folders.append(folder)
+        folder.changed.connect(self.refresh)
+        folder.activity.connect(lambda new: self._add(folder, new))
+        self.show_folder(self._chosen)
+
+    def remove(self, folder: Folder) -> None:
+        self.folders.remove(folder)
+        self._all = [(f, row) for f, row in self._all if f is not folder]
+        self.show_folder(None if self._chosen is folder else self._chosen)
+
+    def show_folder(self, folder: Optional[Folder]) -> None:
+        """Only this one, or all."""
+        self._chosen = folder
+        hidden = folder is not None or len(self.folders) < 2
+        self.problems_view.setColumnHidden(2, hidden)
+        self.changes_view.setColumnHidden(4, hidden)
+        self.changes.replace([row for f, row in self._all if folder in (None, f)])
         self._update_title()
+        self._shown = []
         self.refresh()
+
+    # ---- changes ----
 
     def _add(self, folder: Folder, new: list[Activity]) -> None:
         # Only the last ones: making the others would be a waste of time.
-        rows = [change_row(folder.root, a) for a in reversed(new[-MAX_ROWS:])]
+        rows = [change_row(folder, a) for a in reversed(new[-MAX_ROWS:])]
+        self._all[:0] = [(folder, row) for row in rows]
+        del self._all[MAX_ROWS:]
+        if self._chosen not in (None, folder):
+            return
         place = self._bar.value()
         self.changes.add_on_top(rows)
         if place > 0:                        # you're reading older ones: keep those in view
@@ -184,13 +213,16 @@ class ActivityTab(QWidget):
             tr("Changes since the program was started") if self.changes.rows
             else tr("No changes yet since the program was started"))
 
+    # ---- problems ----
+
     def refresh(self) -> None:
-        now = [f.problems for f in self.folders]
+        folders = [f for f in self.folders if self._chosen in (None, f)]
+        now = [f.problems for f in folders]
         if now == self._shown:
             return                           # keep the selection
         self._shown = now
-        rows = [Row((p.path, p.reason), f.root / p.path, p.failed)
-                for f in self.folders for p in f.problems]
+        rows = [Row((p.path, p.reason, f.name), f.root / p.path, p.failed)
+                for f in folders for p in f.problems]
         self.problems.replace(rows)
         self.problems_title.setText(tr("%n file(s) or folder(s) not synced", len(rows)))
         self.problems_part.setVisible(bool(rows))

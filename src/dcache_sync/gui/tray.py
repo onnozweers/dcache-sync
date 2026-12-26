@@ -28,8 +28,8 @@ class Tray(QSystemTrayIcon):
         self.state.setEnabled(False)
         self.menu.addSeparator()
         self.menu.addAction(tr("Open dcache-sync"), self.open_wanted.emit)
-        if len(folders) == 1:
-            self.menu.addAction(tr("Open folder"), folders[0].open)
+        self.open_folder = self.menu.addAction(tr("Open folder"), self._open_folder)
+        self.open_menu = self.menu.addMenu(tr("Open folder"))
         self.pause = self.menu.addAction("", self.pause_wanted.emit)
         self.stop = self.menu.addAction(tr("Stop now"), self._stop_now)
         self.menu.addSeparator()
@@ -39,9 +39,23 @@ class Tray(QSystemTrayIcon):
         self._about_activity = False
         self.messageClicked.connect(lambda: self.details_wanted.emit(self._about_activity))
         self._shown: tuple = ()
-        for folder in folders:
-            folder.changed.connect(self.refresh)
+        self.show_folders()
+
+    def add(self, folder: Folder) -> None:
+        folder.changed.connect(self.refresh)
+        self.show_folders()
+
+    def show_folders(self) -> None:
+        """After ``self.folders`` has changed."""
+        self.open_folder.setVisible(len(self.folders) == 1)
+        self.open_menu.menuAction().setVisible(len(self.folders) > 1)
+        self.open_menu.clear()
+        for folder in self.folders:
+            self.open_menu.addAction(folder.name, folder.open)
         self.refresh()
+
+    def _open_folder(self) -> None:
+        self.folders[0].open()
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (self.ActivationReason.Trigger, self.ActivationReason.DoubleClick):

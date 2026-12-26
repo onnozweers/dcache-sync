@@ -32,6 +32,7 @@ from itertools import groupby
 from typing import Callable, Optional
 
 from dcache_sync import checksum as cks
+from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, StorageFull, classify
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
@@ -259,7 +260,7 @@ class Executor:
         if workers <= 1:
             work()
             return
-        pool = ThreadPoolExecutor(workers, "dcache-sync-transfer")
+        pool = ThreadPoolExecutor(workers, "dcache-sync-transfer", initializer=inherit())
         try:
             for future in as_completed([pool.submit(work) for _ in range(workers)]):
                 future.result()  # raises fatal errors

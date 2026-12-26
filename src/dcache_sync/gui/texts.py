@@ -104,6 +104,23 @@ def change(kind: str) -> str:
     }.get(kind, kind)
 
 
+def plan(kind: str) -> str:
+    """What will be done, for the first sync of a folder."""
+    return {
+        "upload": tr("Upload"),
+        "download": tr("Download"),
+        "mkdir_remote": tr("Create folder in dCache"),
+        "mkdir_local": tr("Create folder"),
+        "move_remote": tr("Rename in dCache"),
+        "move_local": tr("Rename"),
+        "conflict": tr("Conflict, keep both"),
+        "delete_remote": tr("Delete in dCache"),
+        "delete_local": tr("Move to the trash"),
+        "rmdir_remote": tr("Remove folder in dCache"),
+        "rmdir_local": tr("Remove folder"),
+    }.get(kind, kind)
+
+
 def progress_text(p: ProgressInfo) -> str:
     speed = tr("{speed}/s", speed=format_size(p.speed))
     if p.total_files is None or p.total_size is None:

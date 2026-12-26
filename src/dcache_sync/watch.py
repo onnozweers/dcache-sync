@@ -27,6 +27,7 @@ from typing import Callable, Iterable, Optional
 
 from dcache_sync.config import META_DIR
 from dcache_sync.connections import hang_up
+from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage
 from dcache_sync.planner import UNAVAILABLE
@@ -72,6 +73,7 @@ class RemoteEvents(threading.Thread):
         self.sub_paths: dict[str, str] = {}       # subscription id -> relative dir
         self.stop_event = threading.Event()
         self._told = False                        # logged that the stream broke
+        self._inherit = inherit()
         self._lock = threading.Lock()
 
     # ---- subscriptions ----
@@ -241,6 +243,7 @@ class RemoteEvents(threading.Thread):
 
         from ada.exceptions import AdaNotFoundError
 
+        self._inherit()
         backoff = 5
         last_id = None
         while not self.stop_event.is_set():

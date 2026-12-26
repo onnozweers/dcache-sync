@@ -23,10 +23,10 @@ GRACE = 5
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dcache-sync-gui",
-        description="Keep a folder in sync with dCache, with a tray icon.")
+        description="Keep folders in sync with dCache, with a tray icon.")
     parser.add_argument("folder", nargs="?",
-                        help="a folder that was set up with 'dcache-sync init' "
-                             "(default: the one of last time)")
+                        help="also sync this folder, that was set up with 'dcache-sync init' "
+                             "(you can also add folders in the window)")
     parser.add_argument("--debug", action="store_true", help="log more")
     parser.add_argument("--version", action="version", version=f"dcache-sync {__version__}")
     return parser
@@ -44,10 +44,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"The window needs PySide6 ({exc}). Install it with: "
               "pip install 'dcache-sync[gui]'", file=sys.stderr)
         return 2
-    from dcache_sync.cli import find_root, make_syncer
+    from dcache_sync.cli import connect, find_root, make_syncer
+    from dcache_sync.gui.log import default_file
 
     root = find_root(args.folder) if args.folder else None
-    code = App(root, make_syncer).run()
+    code = App(root, make_syncer, connect=connect, log_file=default_file()).run()
     # A thread may still be waiting for an answer from dCache, for minutes.
     logging.shutdown()
     sys.stdout.flush()
@@ -57,7 +58,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 class App:
     """Puts the parts together."""
 
-    def __init__(self, root: Optional[Path], make_syncer, settings=None) -> None:
+    def __init__(self, root: Optional[Path], make_syncer, settings=None, connect=None,
+                 log_file: Optional[Path] = None) -> None:
         from PySide6.QtCore import QSettings, QTimer
         from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -69,20 +71,26 @@ class App:
         self.qt.setQuitOnLastWindowClosed(False)
         self.qt.setWindowIcon(icon("sync", BLUE))
         self.settings = settings or QSettings("dcache-sync", "gui")
-        self.make_syncer = make_syncer
-        self.root = root
+        self.make_syncer, self.connect = make_syncer, connect
+        self.log_file = log_file
+        self.root = root                     # a folder to add
         self.has_tray = QSystemTrayIcon.isSystemTrayAvailable()
         self.folders: list = []
         self.window = self.tray = self.question = self.server = None
+        self.add_dialog = self.box = None
+        self._removing: list = []
         self._quitting = False
         self._force = QTimer(interval=GRACE * 1000, singleShot=True)
         self._force.timeout.connect(self.qt.quit)
 
     def run(self) -> int:
         if self._other_instance():
-            print("dcache-sync-gui is already running; showing its window.")
+            print("dcache-sync-gui is already running; showing its window"
+                  + (f" and adding '{self.root}'." if self.root else "."))
             return 0
         self.build()
+        self._log_to_file()
+        logging.getLogger().addHandler(self.store)
         for number in (signal.SIGINT, signal.SIGTERM):
             signal.signal(number, lambda *_: self.stop_now())
         # Python only handles signals when it's running.
@@ -97,26 +105,29 @@ class App:
         self.window.bring_up()
         return self.qt.exec()
 
+    def _log_to_file(self) -> None:
+        from dcache_sync.gui.log import file_handler
+
+        if self.log_file is not None:
+            try:
+                logging.getLogger().addHandler(file_handler(self.log_file))
+            except OSError as exc:
+                logger.warning("There is no log file: %s", exc)
+
     def build(self) -> None:
-        from dcache_sync.config import Config
-        from dcache_sync.gui.folder import Folder
+        from dcache_sync.gui.log import LogTab, Store, read_back
         from dcache_sync.gui.notify import Notifier
         from dcache_sync.gui.tray import Tray
         from dcache_sync.gui.window import Window
 
-        if self.root is not None:
-            self.settings.setValue("folders", [str(self.root)])
-        # For now, one folder; the rest is ready for more.
-        saved = self.settings.value("folders") or []
-        roots = [Path(p) for p in ([saved] if isinstance(saved, str) else saved)][:1]
-        self.folders = [Folder(r, self.make_syncer) for r in roots
-                        if r == self.root or Config.path_for(r).is_file()]
-        self.window = Window(self.folders, self.has_tray)
+        self.store = Store()
+        earlier = read_back(self.log_file) if self.log_file is not None else []
+        self.window = Window(self.has_tray, self.connect, LogTab(self.store, earlier))
         self.window.quit_wanted.connect(self.quit)
-        for card in self.window.cards:
-            card.pause_clicked.connect(lambda c=card: self.toggle_pause([c.folder]))
-        for folder in self.folders:
-            folder.ended.connect(self._on_ended)
+        self.window.pause_wanted.connect(lambda folder: self.toggle_pause([folder]))
+        self.window.add_wanted.connect(self.ask_new_folder)
+        self.window.remove_wanted.connect(self.ask_remove)
+        self.window.settings.save_wanted.connect(self.save_settings)
         if self.has_tray:
             self.tray = Tray(self.folders)
             self.tray.open_wanted.connect(self.window.bring_up)
@@ -124,7 +135,92 @@ class App:
             self.tray.quit_wanted.connect(self.quit)
             self.tray.details_wanted.connect(self._show_details)
             self.tray.show()
-        self.notifier = Notifier(self.folders, self._notify)
+        self.notifier = Notifier(self._notify)
+        saved = self.settings.value("folders") or []
+        for path in [saved] if isinstance(saved, str) else saved:
+            self.add_folder(Path(path))
+        if self.root is not None:
+            self.add_folder(self.root)
+
+    # ---- folders ----
+
+    def add_folder(self, root: Path):
+        """Show a folder that was set up. It still has to be started."""
+        from dcache_sync.gui.folder import Folder
+
+        folder = next((f for f in self.folders if f.root == root), None)
+        if folder is not None:
+            return folder
+        folder = Folder(root, self.make_syncer)
+        self.folders.append(folder)
+        folder.ended.connect(lambda: self._on_ended(folder))
+        self.window.add_folder(folder)
+        self.notifier.add(folder)
+        if self.tray is not None:
+            self.tray.add(folder)
+        self._save_folders()
+        return folder
+
+    def _save_folders(self) -> None:
+        # Also a folder that isn't there now, for example on a USB disk.
+        self.settings.setValue("folders", [str(f.root) for f in self.folders])
+
+    def ask_new_folder(self) -> None:
+        from dcache_sync.gui.add import AddDialog
+
+        if self.add_dialog is not None:
+            return
+        dialog = self.add_dialog = AddDialog(self.window, self.connect, self.make_syncer,
+                                             [f.root for f in self.folders])
+        dialog.added.connect(lambda root: self.add_folder(root).start())
+        dialog.finished.connect(self._forget_add_dialog)
+        dialog.open()
+
+    def _forget_add_dialog(self) -> None:
+        self.add_dialog.deleteLater()
+        self.add_dialog = None
+
+    def ask_remove(self, folder) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        from dcache_sync.gui.texts import tr
+
+        box = self.box = QMessageBox(self.window)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("dcache-sync")
+        box.setText(tr("Stop syncing {folder}?", folder=folder.name))
+        box.setInformativeText(tr("No files are deleted, here or in dCache. "
+                                  "You can add the folder again later."))
+        yes = box.addButton(tr("Stop syncing"), QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+
+        def done() -> None:
+            clicked = box.clickedButton()
+            box.deleteLater()
+            if clicked is yes:
+                self._ask([folder], lambda finish: self._remove(folder, finish))
+        box.finished.connect(done)
+        box.open()
+
+    def _remove(self, folder, finish: bool) -> None:
+        self._removing.append(folder)
+        folder.stop(finish)
+
+    def save_settings(self, folder, config) -> None:
+        from dcache_sync import setup
+
+        page = self.window.settings.pages[folder]
+
+        def change() -> None:
+            try:
+                setup.save(folder.root, config)
+            except OSError as exc:
+                page.message.setText(str(exc))
+            else:
+                page.saved()
+        # While nothing is running, because what was synced may be forgotten.
+        self._ask([folder], lambda finish: folder.restart(finish, change))
 
     # ---- notifications ----
 
@@ -137,10 +233,7 @@ class App:
             self.qt.alert(self.window)       # makes the task bar blink
 
     def _show_details(self, about_activity: bool) -> None:
-        if about_activity:
-            self.window.show_activity()
-        else:
-            self.window.setCurrentIndex(0)
+        self.window.show_tab(self.window.activity if about_activity else self.window.status)
         self.window.bring_up()
 
     # ---- one instance ----
@@ -153,6 +246,10 @@ class App:
         socket = QLocalSocket()
         socket.connectToServer(name)
         if socket.waitForConnected(500):
+            if self.root is not None:
+                socket.write(str(self.root).encode())
+                socket.waitForBytesWritten(500)
+            socket.disconnectFromServer()
             return True
         QLocalServer.removeServer(name)      # left behind after a crash
         self.server = QLocalServer()
@@ -165,9 +262,19 @@ class App:
     def _on_connection(self) -> None:
         connection = self.server.nextPendingConnection()
         if connection is not None:
-            connection.disconnected.connect(connection.deleteLater)
-            connection.disconnectFromServer()
+            connection.disconnected.connect(lambda: self._on_message(connection))
+            if connection.state() is connection.LocalSocketState.UnconnectedState:
+                self._on_message(connection)
         self.window.bring_up()
+
+    def _on_message(self, connection) -> None:
+        """The other instance may have been started with a folder."""
+        from dcache_sync.config import Config
+
+        text = bytes(connection.readAll()).decode(errors="replace")
+        connection.deleteLater()
+        if text and Config.path_for(Path(text)).is_file():
+            self.add_folder(Path(text)).start()
 
     # ---- pausing and quitting ----
 
@@ -211,13 +318,24 @@ class App:
 
     def _stop(self, finish: bool) -> None:
         self._quitting = True
+        if self.add_dialog is not None:
+            self.add_dialog.reject()
         if not finish:
             self._force.start()
-        for folder in self.folders:
+        for folder in list(self.folders):
             folder.stop(finish)
         self._on_ended()
 
-    def _on_ended(self) -> None:
+    def _on_ended(self, folder=None) -> None:
+        if folder in self._removing:
+            self._removing.remove(folder)
+            self.folders.remove(folder)
+            self._save_folders()
+            self.window.remove_folder(folder)
+            self.notifier.remove(folder)
+            if self.tray is not None:
+                self.tray.show_folders()
+            folder.deleteLater()
         if self._quitting and not any(f.running for f in self.folders):
             self.qt.quit()
 

@@ -20,15 +20,29 @@ class Notifier(QObject):
     """``show`` is called with a title, a text and whether it's about something
     in the Activity tab."""
 
-    def __init__(self, folders: list[Folder], show: Callable[[str, str, bool], None]) -> None:
+    def __init__(self, show: Callable[[str, str, bool], None]) -> None:
         super().__init__()
         self._show = show
         self._told: dict[Folder, Phase] = {}
-        self._conflicts: dict[Folder, list[Activity]] = {f: [] for f in folders}
-        for folder in folders:
-            folder.activity.connect(lambda new, f=folder: self._conflicts[f].extend(
-                a for a in new if a.kind == "conflict"))
-            folder.changed.connect(lambda f=folder: self._on_changed(f))
+        self._conflicts: dict[Folder, list[Activity]] = {}
+
+    def add(self, folder: Folder) -> None:
+        self._conflicts[folder] = []
+        folder.activity.connect(lambda new: self._on_activity(folder, new))
+        folder.changed.connect(lambda: self._on_changed(folder))
+
+    def remove(self, folder: Folder) -> None:
+        self._conflicts.pop(folder, None)
+        self._told.pop(folder, None)
+
+    def _tell(self, folder: Folder, title: str, text: str, about_activity: bool) -> None:
+        if len(self._conflicts) > 1:
+            title = f"{title} ({folder.name})"
+        self._show(title, text, about_activity)
+
+    def _on_activity(self, folder: Folder, new: list[Activity]) -> None:
+        if folder in self._conflicts:
+            self._conflicts[folder] += [a for a in new if a.kind == "conflict"]
 
     def _on_changed(self, folder: Folder) -> None:
         phase = folder.status.phase
@@ -36,8 +50,9 @@ class Notifier(QObject):
             self._told.pop(folder, None)
         elif phase in TELL and self._told.get(folder) is not phase:
             self._told[folder] = phase
-            self._show(texts.title(folder.status), texts.details(folder.status, None), False)
-        conflicts = self._conflicts[folder]
+            self._tell(folder, texts.title(folder.status),
+                       texts.details(folder.status, None), False)
+        conflicts = self._conflicts.get(folder)
         if conflicts and phase is not Phase.SYNCING:      # all of this round together
             if len(conflicts) == 1:
                 text = tr("{path} was changed on both sides. Your version is now {other}.",
@@ -46,4 +61,4 @@ class Notifier(QObject):
                 text = tr("%n file(s) were changed on both sides. Both versions were kept.",
                           len(conflicts))
             conflicts.clear()
-            self._show(tr("Conflict"), text, True)
+            self._tell(folder, tr("Conflict"), text, True)
