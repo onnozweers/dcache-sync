@@ -101,6 +101,10 @@ token. For `watch`, oidc-agent is the best choice: ADA gets a fresh
 token for every request. With a macaroon or token file, dcache-sync stops
 with a clear message when it expires.
 
+You can limit the speed of uploads and downloads. In the window (Settings tab),
+all folders share the limit, and a change works at once. The commands use
+`upload_limit` and `download_limit` in `config.json` of the folder instead, in kB/s.
+
 The settings live in `<folder>/.dcache-sync/config.json` (safety limits,
 ignore patterns, poll intervals, optional remote trash folder).
 
@@ -182,7 +186,7 @@ crash. Several computers can sync with the same dCache folder.
 
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
-* No bandwidth limit and no selective sync yet.
+* No selective sync yet.
 * Progress is a log line every 10 seconds in the first minute, and then every
   minute (`progress_interval` in `config.json`).
   The remaining time is an estimate. It takes into account that a small file
@@ -307,7 +311,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 245 tests, no network
+.venv/bin/pytest           # 255 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

@@ -16,6 +16,7 @@ from dcache_sync.gui import desktop
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.login import LoginFields, error_text
 from dcache_sync.gui.texts import tr
+from dcache_sync.limiter import SLOWEST
 
 #: Our own files; syncing those would go wrong.
 ALWAYS_IGNORED = [p for p in DEFAULT_IGNORE if "dcache-sync" in p]
@@ -195,6 +196,9 @@ class ProgramSettings(QWidget):
     """These are used at once. The files on disk are what counts: a desktop
     has its own settings for this, too."""
 
+    #: Highest speed for uploads and downloads in kB/s; 0 is no limit.
+    limits_changed = Signal(int, int)
+
     def __init__(self) -> None:
         super().__init__()
         self.login = QCheckBox(tr("Start dcache-sync when I log in"))
@@ -203,15 +207,44 @@ class ProgramSettings(QWidget):
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.error.setWordWrap(True)
         self.error.hide()
+        self.upload_limit, self.download_limit = (
+            number(0, 10_000_000, tr(" kB/s")) for _ in range(2))
+        speed = QHBoxLayout()
+        speed.addWidget(QLabel(tr("Highest speed, for all folders together:")))
+        for text, box in ((tr("Upload"), self.upload_limit),
+                          (tr("Download"), self.download_limit)):
+            box.setSpecialValueText(tr("no limit"))
+            box.setSingleStep(100)
+            box.setKeyboardTracking(False)   # not while you're still typing
+            box.valueChanged.connect(self._limit_changed)
+            speed.addSpacing(8)
+            speed.addWidget(QLabel(text))
+            speed.addWidget(box)
+        speed.addStretch()
         layout = QVBoxLayout(self)
+        layout.addLayout(speed)
         for widget in (self.login, self.menu, self.error):
             layout.addWidget(widget)
         # clicked: only by the user, not by load().
         self.login.clicked.connect(lambda on: self._change(desktop.set_starts_at_login, on))
         self.menu.clicked.connect(lambda on: self._change(desktop.set_in_menu, on))
         if not desktop.supported():
-            self.hide()
+            self.login.hide()
+            self.menu.hide()
         self.load()
+
+    def show_limits(self, upload: int, download: int) -> None:
+        for box, value in ((self.upload_limit, upload), (self.download_limit, download)):
+            box.blockSignals(True)
+            box.setValue(value)
+            box.blockSignals(False)
+
+    def _limit_changed(self) -> None:
+        lowest = SLOWEST // 1000
+        upload, download = (max(box.value(), lowest) if box.value() else 0
+                            for box in (self.upload_limit, self.download_limit))
+        self.show_limits(upload, download)
+        self.limits_changed.emit(upload, download)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

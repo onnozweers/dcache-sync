@@ -337,6 +337,32 @@ def test_settings_while_paused(many):
     assert idle(folder)
 
 
+def test_folders_share_the_speed_limit(many):
+    a = many("one", "two")
+    one, two = a.folders
+    assert idle(one, two)
+    threads = [f._thread for f in a.folders]
+    page = a.window.settings.program
+    assert page.upload_limit.text() == "no limit"
+    page.upload_limit.setValue(500)
+    page.download_limit.setValue(3)
+    assert page.download_limit.value() == 10                     # the lowest
+    for folder in a.folders:                                     # not started again
+        limits = folder._watcher.syncer.remote.limits
+        assert limits is a.limits
+        assert (limits.up._rate, limits.down._rate) == (500_000, 10_000)
+    assert threads == [f._thread for f in a.folders]
+    # The next time:
+    b = App(None, a.make_syncer, a.settings, a.connect)
+    b.build()
+    assert b.limits.up._rate == 500_000
+    assert b.window.settings.program.upload_limit.value() == 500
+    b.window.settings.program.upload_limit.setValue(0)
+    assert b.limits.up._rate == 0 and int(a.settings.value("upload_limit")) == 0
+    a.settings.setValue("upload_limit", "nonsense")
+    assert a._saved_limits() == (0, 10)
+
+
 def test_unsaved_settings_stay_when_choosing_another_folder(many):
     a = many("one", "two", start=False)
     one, two = a.folders

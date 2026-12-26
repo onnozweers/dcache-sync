@@ -61,6 +61,11 @@ class Config:
     #: dCache. There are never more transfers in total than the highest of these.
     transfers: int = 4
     small_transfers: int = 8
+    #: Highest speed for all transfers together, in kB/s (1 kB is 1000 bytes).
+    #: 0 is no limit; anything else is at least 10. Only for the commands: the
+    #: window has its own setting, for all folders together.
+    upload_limit: int = 0
+    download_limit: int = 0
     #: Give up on a transfer when the server sends nothing for this many
     #: seconds. After an upload, large files get more time.
     stall_timeout: float = 900

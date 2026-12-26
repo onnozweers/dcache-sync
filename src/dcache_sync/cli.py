@@ -40,12 +40,14 @@ def find_root(start: str) -> Path:
 def connect(config: Config):
     from ada import AdaClient
 
+    from dcache_sync.limiter import Limits
     from dcache_sync.remote import AdaRemote
 
     client = AdaClient(**config.ada_kwargs())
     return AdaRemote(client, config.remote_root, door=config.webdav_door,
                      trash=config.remote_trash, concurrency=config.api_concurrency,
-                     stall_timeout=config.stall_timeout)
+                     stall_timeout=config.stall_timeout,
+                     limits=Limits(config.upload_limit, config.download_limit))
 
 
 def make_syncer(root: Path):

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from dcache_sync import __version__
+from dcache_sync.limiter import Limits
 
 logger = logging.getLogger("dcache_sync.gui")
 
@@ -99,7 +100,13 @@ class App:
         self.qt.setQuitOnLastWindowClosed(False)
         self.qt.setWindowIcon(icon("sync", BLUE))
         self.settings = settings or QSettings("dcache-sync", "gui")
-        self.make_syncer, self.connect = make_syncer, connect
+        self.limits = Limits(*self._saved_limits())      # shared by all folders
+
+        def limited(root: Path):
+            syncer = make_syncer(root)
+            syncer.remote.limits = self.limits
+            return syncer
+        self.make_syncer, self.connect = limited, connect
         self.log_file = log_file
         self.background = background         # don't show the window
         self.root = root                     # a folder to add
@@ -190,6 +197,8 @@ class App:
         self.window.add_wanted.connect(self.ask_new_folder)
         self.window.remove_wanted.connect(self.ask_remove)
         self.window.settings.folders.save_wanted.connect(self.save_settings)
+        self.window.settings.program.show_limits(*self._saved_limits())
+        self.window.settings.program.limits_changed.connect(self.set_limits)
         if self.has_tray:
             self.add_tray()
         self.notifier = Notifier(self._notify)
@@ -274,6 +283,19 @@ class App:
     def _remove(self, folder, finish: bool) -> None:
         self._removing.append(folder)
         folder.stop(finish)
+
+    def _saved_limits(self) -> tuple[int, int]:
+        def read(name: str) -> int:
+            try:
+                return max(0, int(self.settings.value(name) or 0))
+            except ValueError:
+                return 0
+        return read("upload_limit"), read("download_limit")
+
+    def set_limits(self, upload: int, download: int) -> None:
+        self.settings.setValue("upload_limit", upload)
+        self.settings.setValue("download_limit", download)
+        self.limits.set(upload, download)
 
     def save_settings(self, folder, config) -> None:
         from dcache_sync import setup

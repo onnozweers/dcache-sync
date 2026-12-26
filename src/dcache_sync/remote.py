@@ -24,6 +24,7 @@ from dcache_sync.checksum import DCACHE_NAMES
 from dcache_sync.connections import hang_up
 from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
+from dcache_sync.limiter import Limits
 from dcache_sync.models import Entry, Snapshot, parent_of
 
 if TYPE_CHECKING:
@@ -72,6 +73,8 @@ class Remote(ABC):
         self.uploads: "set[str] | Uploads" = set()
         #: Set to break off scanning; it raises Stopped.
         self.cancelled = threading.Event()
+        #: To share a speed limit, replace it before the first transfer.
+        self.limits = Limits()
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -283,6 +286,7 @@ class AdaRemote(Remote):
         trash: Optional[str] = None,
         concurrency: int = 8,
         stall_timeout: float = 900,
+        limits: Optional[Limits] = None,
     ) -> None:
         super().__init__()
         self.client = client
@@ -291,6 +295,7 @@ class AdaRemote(Remote):
         self.trash = trash
         self.concurrency = concurrency
         self.stall_timeout = stall_timeout
+        self.limits = limits or Limits()
         self._aborted = False
         if ignore is not None:
             self.ignore = ignore
@@ -369,8 +374,8 @@ class AdaRemote(Remote):
             return self._webdav
 
     def _wrap_transport(self, client) -> None:
-        """Make an httpx client break off transfers that hang, and report
-        file data to ``on_transfer``.
+        """Make an httpx client break off transfers that hang, keep to the speed
+        limits, and report file data to ``on_transfer``.
 
         Ada waits forever for an answer, and has no options for this, so this
         puts a layer around the client's transport. (See README, "Wishes for
@@ -378,7 +383,7 @@ class AdaRemote(Remote):
         """
         import httpx
 
-        stall_timeout = self.stall_timeout
+        stall_timeout, up, down = self.stall_timeout, self.limits.up, self.limits.down
 
         def check() -> None:
             # It was still connecting when the others were broken off.
@@ -391,13 +396,25 @@ class AdaRemote(Remote):
                 self.on_transfer(n)
 
         class Stream(httpx.SyncByteStream):
-            def __init__(self, stream):
-                self.stream = stream
+            def __init__(self, stream, limiter):
+                self.stream, self.limiter = stream, limiter
+
+            def pieces(self, chunk):
+                if self.limiter is down:     # it has been received already
+                    yield chunk
+                    return
+                start = 0
+                while start < len(chunk):
+                    end = start + self.limiter.piece
+                    yield chunk[start:end]
+                    start = end
 
             def __iter__(self):
                 for chunk in self.stream:
-                    yield chunk
-                    count(len(chunk))
+                    for piece in self.pieces(chunk):
+                        yield piece
+                        count(len(piece))
+                        self.limiter.wait(len(piece), check)
 
             def close(self):
                 self.stream.close()
@@ -418,10 +435,10 @@ class AdaRemote(Remote):
                 if request.method == "PUT":
                     request = httpx.Request(
                         request.method, request.url, headers=request.headers,
-                        stream=Stream(request.stream), extensions=request.extensions)
+                        stream=Stream(request.stream, up), extensions=request.extensions)
                 response = self.inner.handle_request(request)
                 if request.method == "GET" and response.status_code == 200:
-                    response.stream = Stream(response.stream)
+                    response.stream = Stream(response.stream, down)
                 return response
 
             def close(self):
