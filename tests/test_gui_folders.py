@@ -293,8 +293,8 @@ def test_change_settings(many):
     folder, = a.folders
     assert idle(folder)
     first = folder._thread
-    page = a.window.settings.pages[folder]
-    assert a.window.settings.currentWidget() is page and not page.save_button.isEnabled()
+    page = a.window.settings.folders.pages[folder]
+    assert a.window.settings.folders.currentWidget() is page and not page.save_button.isEnabled()
     page.small_transfers.setValue(20)
     page.ignore.setPlainText("*.tmp\n\n secret \n")
     page.poll.setValue(7)
@@ -313,7 +313,7 @@ def test_change_settings(many):
 
 def test_undo_changes_and_mistakes(many):
     a = many("one", start=False)
-    page = a.window.settings.pages[a.folders[0]]
+    page = a.window.settings.folders.pages[a.folders[0]]
     page.trash.setText("/one/trash")
     page.save_button.click()
     assert "can't be in the synced folder" in page.message.text() and page.changed
@@ -328,7 +328,7 @@ def test_settings_while_paused(many):
     assert idle(folder)
     folder.pause()
     assert wait_for(lambda: folder.status.phase is Phase.PAUSED)
-    page = a.window.settings.pages[folder]
+    page = a.window.settings.folders.pages[folder]
     page.transfers.setValue(3)
     page.save()
     assert wait_for(lambda: not folder.running and not page.changed)
@@ -340,8 +340,8 @@ def test_settings_while_paused(many):
 def test_unsaved_settings_stay_when_choosing_another_folder(many):
     a = many("one", "two", start=False)
     one, two = a.folders
-    tab = a.window.settings
-    a.window.show_tab(tab)
+    tab = a.window.settings.folders
+    a.window.show_tab(a.window.settings)
     assert tab.currentWidget() is tab.choose
     a.window.choose(one)
     tab.pages[one].transfers.setValue(9)

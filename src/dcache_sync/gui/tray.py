@@ -39,6 +39,8 @@ class Tray(QSystemTrayIcon):
         self._about_activity = False
         self.messageClicked.connect(lambda: self.details_wanted.emit(self._about_activity))
         self._shown: tuple = ()
+        for folder in folders:
+            folder.changed.connect(self.refresh)
         self.show_folders()
 
     def add(self, folder: Folder) -> None:

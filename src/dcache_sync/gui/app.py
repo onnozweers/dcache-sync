@@ -18,6 +18,8 @@ logger = logging.getLogger("dcache_sync.gui")
 #: When stopping at once, wait at most this many seconds for clean-up. What
 #: is left behind is cleaned up next time.
 GRACE = 5
+#: Wait at most this many seconds for the desktop to show tray icons.
+TRAY_TRIES = 60
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("folder", nargs="?",
                         help="also sync this folder, that was set up with 'dcache-sync init' "
                              "(you can also add folders in the window)")
+    parser.add_argument("--background", action="store_true",
+                        help="start with only the tray icon, without the window")
+    parser.add_argument("--add-to-menu", action="store_true",
+                        help="add dcache-sync to the menu with applications, and stop")
+    parser.add_argument("--remove-from-menu", action="store_true",
+                        help="undo that, also don't start at login any more, and stop")
     parser.add_argument("--debug", action="store_true", help="log more")
     parser.add_argument("--version", action="version", version=f"dcache-sync {__version__}")
     return parser
@@ -38,6 +46,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                         format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    if args.add_to_menu or args.remove_from_menu:
+        return change_menu(args.add_to_menu)
     try:
         import PySide6.QtWidgets  # noqa: F401
     except ImportError as exc:
@@ -48,18 +58,36 @@ def main(argv: Optional[list[str]] = None) -> int:
     from dcache_sync.gui.log import default_file
 
     root = find_root(args.folder) if args.folder else None
-    code = App(root, make_syncer, connect=connect, log_file=default_file()).run()
+    code = App(root, make_syncer, connect=connect, log_file=default_file(),
+               background=args.background).run()
     # A thread may still be waiting for an answer from dCache, for minutes.
     logging.shutdown()
     sys.stdout.flush()
     os._exit(code)
 
 
+def change_menu(add: bool) -> int:
+    from dcache_sync.gui import desktop
+
+    if not desktop.supported():
+        print("This is only possible on Linux.", file=sys.stderr)
+        return 2
+    try:
+        if not add:
+            desktop.set_starts_at_login(False)
+        desktop.set_in_menu(add)
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(f"{'Made' if add else 'Removed'} {desktop.menu_file()}")
+    return 0
+
+
 class App:
     """Puts the parts together."""
 
     def __init__(self, root: Optional[Path], make_syncer, settings=None, connect=None,
-                 log_file: Optional[Path] = None) -> None:
+                 log_file: Optional[Path] = None, background: bool = False) -> None:
         from PySide6.QtCore import QSettings, QTimer
         from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -73,6 +101,7 @@ class App:
         self.settings = settings or QSettings("dcache-sync", "gui")
         self.make_syncer, self.connect = make_syncer, connect
         self.log_file = log_file
+        self.background = background         # don't show the window
         self.root = root                     # a folder to add
         self.has_tray = QSystemTrayIcon.isSystemTrayAvailable()
         self.folders: list = []
@@ -102,8 +131,42 @@ class App:
         self.qt.commitDataRequest.connect(lambda _: self.stop_now())
         for folder in self.folders:
             folder.start()
-        self.window.bring_up()
+        self._repair_menu()
+        if not self.background:
+            self.window.bring_up()
+        self._wait_for_tray()
         return self.qt.exec()
+
+    def _repair_menu(self) -> None:
+        from dcache_sync.gui import desktop
+
+        if desktop.supported():
+            try:
+                desktop.repair()
+            except OSError as exc:
+                logger.debug("Can't change the menu item: %s", exc)
+
+    def _wait_for_tray(self) -> None:
+        """Just after logging in, the desktop may not be ready to show icons."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QSystemTrayIcon
+
+        if self.tray is not None:
+            return
+        self._tries = 0
+
+        def look() -> None:
+            self._tries += 1
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                timer.stop()
+                self.add_tray()
+            elif self._tries == TRAY_TRIES:
+                timer.stop()
+                if self.background and not self.window.isVisible():
+                    self.window.showMinimized()        # or you can't reach it
+        timer = self._tray_timer = QTimer(interval=1000)
+        timer.timeout.connect(look)
+        timer.start()
 
     def _log_to_file(self) -> None:
         from dcache_sync.gui.log import file_handler
@@ -117,7 +180,6 @@ class App:
     def build(self) -> None:
         from dcache_sync.gui.log import LogTab, Store, read_back
         from dcache_sync.gui.notify import Notifier
-        from dcache_sync.gui.tray import Tray
         from dcache_sync.gui.window import Window
 
         self.store = Store()
@@ -127,20 +189,26 @@ class App:
         self.window.pause_wanted.connect(lambda folder: self.toggle_pause([folder]))
         self.window.add_wanted.connect(self.ask_new_folder)
         self.window.remove_wanted.connect(self.ask_remove)
-        self.window.settings.save_wanted.connect(self.save_settings)
+        self.window.settings.folders.save_wanted.connect(self.save_settings)
         if self.has_tray:
-            self.tray = Tray(self.folders)
-            self.tray.open_wanted.connect(self.window.bring_up)
-            self.tray.pause_wanted.connect(lambda: self.toggle_pause(self.folders))
-            self.tray.quit_wanted.connect(self.quit)
-            self.tray.details_wanted.connect(self._show_details)
-            self.tray.show()
+            self.add_tray()
         self.notifier = Notifier(self._notify)
         saved = self.settings.value("folders") or []
         for path in [saved] if isinstance(saved, str) else saved:
             self.add_folder(Path(path))
         if self.root is not None:
             self.add_folder(self.root)
+
+    def add_tray(self) -> None:
+        from dcache_sync.gui.tray import Tray
+
+        self.tray = Tray(self.folders)
+        self.tray.open_wanted.connect(self.window.bring_up)
+        self.tray.pause_wanted.connect(lambda: self.toggle_pause(self.folders))
+        self.tray.quit_wanted.connect(self.quit)
+        self.tray.details_wanted.connect(self._show_details)
+        self.tray.show()
+        self.has_tray = self.window.has_tray = True
 
     # ---- folders ----
 
@@ -210,7 +278,7 @@ class App:
     def save_settings(self, folder, config) -> None:
         from dcache_sync import setup
 
-        page = self.window.settings.pages[folder]
+        page = self.window.settings.folders.pages[folder]
 
         def change() -> None:
             try:

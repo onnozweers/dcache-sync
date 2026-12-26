@@ -1,4 +1,4 @@
-"""The Settings tab: a page for each folder."""
+"""The Settings tab: a few for the program, and a page for each folder."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from dcache_sync import setup
 from dcache_sync.config import DEFAULT_IGNORE, Config
+from dcache_sync.gui import desktop
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.login import LoginFields, error_text
 from dcache_sync.gui.texts import tr
@@ -190,7 +191,47 @@ class SettingsPage(QWidget):
         self.message.setText(tr("Saved."))
 
 
-class SettingsTab(QStackedWidget):
+class ProgramSettings(QWidget):
+    """These are used at once. The files on disk are what counts: a desktop
+    has its own settings for this, too."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.login = QCheckBox(tr("Start dcache-sync when I log in"))
+        self.menu = QCheckBox(tr("Show dcache-sync in the menu with applications"))
+        self.error = QLabel()
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
+        self.error.setWordWrap(True)
+        self.error.hide()
+        layout = QVBoxLayout(self)
+        for widget in (self.login, self.menu, self.error):
+            layout.addWidget(widget)
+        # clicked: only by the user, not by load().
+        self.login.clicked.connect(lambda on: self._change(desktop.set_starts_at_login, on))
+        self.menu.clicked.connect(lambda on: self._change(desktop.set_in_menu, on))
+        if not desktop.supported():
+            self.hide()
+        self.load()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.load()
+
+    def load(self) -> None:
+        self.login.setChecked(desktop.starts_at_login())
+        self.menu.setChecked(desktop.in_menu())
+
+    def _change(self, change: Callable[[bool], None], on: bool) -> None:
+        self.error.hide()
+        try:
+            change(on)
+        except OSError as exc:
+            self.error.setText(str(exc))
+            self.error.show()
+        self.load()
+
+
+class FolderSettings(QStackedWidget):
     """Unsaved changes stay when you choose another folder."""
 
     #: A folder and its new settings.
@@ -221,3 +262,15 @@ class SettingsTab(QStackedWidget):
     @property
     def unsaved(self) -> list[Folder]:
         return [f for f, page in self.pages.items() if page.changed]
+
+
+class SettingsTab(QWidget):
+    def __init__(self, connect: Callable) -> None:
+        super().__init__()
+        self.program = ProgramSettings()
+        self.folders = FolderSettings(connect)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.program)
+        layout.addWidget(self.folders, stretch=1)

@@ -14,8 +14,42 @@ in daily use. See "Checked on a real dCache" below.
 
 ## Installation
 
+### With a window
+
+For Linux Mint 21 or newer, Ubuntu 22.04 or newer, and similar systems (Python
+3.10 or newer). First, what the window needs from the system; without the last
+packages it can't start on most desktops:
+
+```
+sudo apt install git python3-venv libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+       libxcb-xkb1 libxkbcommon-x11-0
+```
+
+Then dcache-sync itself, only for you. This also installs ADA (dcache-pyclient):
+
+```
+python3 -m venv ~/.local/share/dcache-sync
+~/.local/share/dcache-sync/bin/pip install \
+       "dcache-sync[gui] @ git+https://github.com/onnozweers/dcache-sync.git"
+~/.local/share/dcache-sync/bin/dcache-sync-gui --add-to-menu
+```
+
+Now you can start dcache-sync from the menu with applications. Choose "Add
+folder", and to start it when you log in, see the Settings tab. For oidc-agent,
+use `[gui,oidc-agent]`.
+
+To update, run the same `pip install` command with `--force-reinstall`, and start
+dcache-sync again. To uninstall it:
+
+```
+~/.local/share/dcache-sync/bin/dcache-sync-gui --remove-from-menu
+rm -r ~/.local/share/dcache-sync
+```
+
+### Only the commands
+
 You need Python 3.9 or newer and `git`. (On Debian and Ubuntu:
-`sudo apt install git python3-venv`.) This also installs ADA (dcache-pyclient):
+`sudo apt install git python3-venv`.)
 
 ```
 python3 -m venv ~/.local/share/dcache-sync
@@ -42,12 +76,8 @@ dcache-sync sync ~/dCache                   # one round
 dcache-sync watch ~/dCache                  # keep syncing
 ```
 
-There is also a window with a tray icon (Linux; Python 3.10 or newer). Install it
-with `[gui]` instead of `[watch]`, and start it with:
-
-```
-dcache-sync-gui
-```
+There is also a window with a tray icon. Start it from the menu, or with
+`dcache-sync-gui`.
 
 "Add folder" sets up a folder, like `init`, and shows what the first sync will do
 before it starts. You can have several. A folder that was set up in the terminal
@@ -164,8 +194,7 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* The window with the tray icon is new. It doesn't start by itself yet when you
-  log in.
+* The window with the tray icon is new, and was only tried on Ubuntu with GNOME.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
@@ -276,7 +305,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 222 tests, no network
+.venv/bin/pytest           # 233 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

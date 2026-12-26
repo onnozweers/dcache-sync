@@ -261,7 +261,7 @@ class Window(QTabWidget):
                             (card.settings_wanted, self.settings), (card.log_wanted, self.log)):
             signal.connect(lambda tab=tab: self.show_tab(tab, folder))
         self.activity.add(folder)
-        self.settings.add(folder)
+        self.settings.folders.add(folder)
         self.chooser.addItem(folder.name)
         self._folders_changed()
 
@@ -274,7 +274,7 @@ class Window(QTabWidget):
         card.hide()
         card.deleteLater()
         self.activity.remove(folder)
-        self.settings.remove(folder)
+        self.settings.folders.remove(folder)
         self.chooser.removeItem(index + 1)
         self._folders_changed()
 
@@ -292,7 +292,7 @@ class Window(QTabWidget):
         self.log.show_folder(folder.root if folder else None,
                              names=folder is None and len(self.cards) > 1)
         # With one folder, there is nothing to choose.
-        self.settings.show_folder(self.folders[0] if len(self.cards) == 1 else folder)
+        self.settings.folders.show_folder(self.folders[0] if len(self.cards) == 1 else folder)
 
     def choose(self, folder: Optional[Folder]) -> None:
         self.chooser.setCurrentIndex(self.folders.index(folder) + 1 if folder else 0)
