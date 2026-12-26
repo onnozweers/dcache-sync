@@ -195,7 +195,8 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* The window with the tray icon is new, and was only tried on Ubuntu with GNOME.
+* The window with the tray icon is new. It was tried on Linux Mint, and on Ubuntu
+  with GNOME.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
