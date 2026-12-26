@@ -17,6 +17,7 @@ from dcache_sync import setup
 from dcache_sync.config import Config
 from dcache_sync.gui import texts
 from dcache_sync.gui.activity import Row, Rows, make_list
+from dcache_sync.gui.browse import RemoteChooser
 from dcache_sync.gui.jobs import Job
 from dcache_sync.gui.login import LoginFields, error_text
 from dcache_sync.gui.texts import tr
@@ -57,6 +58,11 @@ class AddDialog(QDialog):
         self.login.config = self._config
         self.remote = QLineEdit()
         self.remote.setPlaceholderText("/pnfs/example.org/data/alice/sync")
+        self.browse_remote = QPushButton(tr("Browse…"))
+        self.browse_remote.clicked.connect(self._browse_remote)
+        remote_row = QHBoxLayout()
+        remote_row.addWidget(self.remote)
+        remote_row.addWidget(self.browse_remote)
         self.create = QCheckBox(tr("Create this folder in dCache if it doesn't exist"))
         self.hint = self._label()
         self.next_button = QPushButton(tr("Next"))
@@ -67,7 +73,7 @@ class AddDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.addRow(tr("Folder on this computer"), row)
-        form.addRow(tr("Folder in dCache"), self.remote)
+        form.addRow(tr("Folder in dCache"), remote_row)
         form.addRow("", self.create)
         first = self._page(form, self.login, self.hint, None, cancel, self.next_button)
 
@@ -135,6 +141,25 @@ class AddDialog(QDialog):
         if name:
             self.local.setText(name)
 
+    def _browse_remote(self) -> None:
+        config = Config(remote_root="/")
+        try:
+            self.login.fill(config)
+        except SetupError as exc:
+            self.hint.setText(str(exc))
+            return
+        self.hint.clear()
+        chooser = self.chooser = RemoteChooser(self, self._connect, config,
+                                               self.remote.text().strip())
+        chooser.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        chooser.accepted.connect(lambda: self._remote_chosen(chooser.chosen, chooser.new))
+        chooser.setModal(True)
+        chooser.show()
+
+    def _remote_chosen(self, path: str, new: bool) -> None:
+        self.remote.setText(path)
+        self.create.setChecked(new)
+
     def _local_root(self) -> Path:
         text = self.local.text().strip()
         if not text:
@@ -171,6 +196,7 @@ class AddDialog(QDialog):
             self.remote.clear()
             self.hint.clear()
         self.remote.setEnabled(config is None)
+        self.browse_remote.setEnabled(config is None)
         self.create.setEnabled(config is None)
 
     def _config(self) -> Config:

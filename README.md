@@ -80,7 +80,8 @@ There is also a window with a tray icon. Start it from the menu, or with
 `dcache-sync-gui`.
 
 "Add folder" sets up a folder, like `init`, and shows what the first sync will do
-before it starts. You can have several. A folder that was set up in the terminal
+before it starts. "Browse" looks for the folder in dCache, starting in your home
+directory there. You can have several folders. A folder that was set up in the terminal
 can be added too: `dcache-sync-gui ~/dCache`.
 
 The Activity tab shows what was synced, and what could not be synced and why. You
@@ -305,7 +306,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 233 tests, no network
+.venv/bin/pytest           # 245 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

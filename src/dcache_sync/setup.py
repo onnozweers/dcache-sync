@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 
 from dcache_sync.config import META_DIR, Config
-from dcache_sync.remote import Remote
+from dcache_sync.remote import Remote, RemoteNotFound
 
 
 class SetupError(Exception):
@@ -28,6 +29,54 @@ def check_connection(config: Config, connect: Callable[[Config], Remote],
         return remote.username(), entry is not None or create
     finally:
         remote.close()
+
+
+def parent(path: str) -> str:
+    return path.rstrip("/").rpartition("/")[0] or "/"
+
+
+def _folders(remote: Remote, path: str) -> list[str]:
+    try:
+        return sorted(remote.folders(path.strip("/")), key=lambda n: (n.casefold(), n))
+    except RemoteNotFound:
+        raise SetupError(f"There is no folder '{path}' in dCache.") from None
+
+
+def _whole_dcache(config: Config) -> Config:
+    return replace(config, remote_root="/")
+
+
+def browse(config: Config, connect: Callable[[Config], Remote], path: str) -> list[str]:
+    """The names of the folders in a dCache folder."""
+    remote = connect(_whole_dcache(config))
+    try:
+        return _folders(remote, path)
+    finally:
+        remote.close()
+
+
+def start_browsing(config: Config, connect: Callable[[Config], Remote],
+                   path: str = "") -> tuple[str, list[str], str]:
+    """Where to start: in ``path``, or else in the user's home directory. If
+    that isn't there, or we may not look in it, in the nearest folder above it.
+    Returns that folder, the names of the folders in it, and the home directory."""
+    remote = connect(_whole_dcache(config))
+    try:
+        home = remote.home()                 # also fails if the login is wrong
+        path = "/" + (path or home).strip("/")
+        while True:
+            try:
+                return path, _folders(remote, path), home
+            except Exception as exc:
+                if path == "/" or not (isinstance(exc, SetupError) or _forbidden(exc)):
+                    raise
+            path = parent(path)
+    finally:
+        remote.close()
+
+
+def _forbidden(exc: Exception) -> bool:
+    return getattr(exc, "status_code", None) == 403
 
 
 def save(root: Path, config: Config) -> None:

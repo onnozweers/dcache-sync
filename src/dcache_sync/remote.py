@@ -112,6 +112,14 @@ class Remote(ABC):
         """Who we are for dCache, if known."""
         return ""
 
+    def home(self) -> str:
+        """The whole path of our home directory in dCache, if known."""
+        return ""
+
+    def folders(self, rel: str) -> list[str]:
+        """Only the names of the folders in a folder."""
+        return [e.path.rpartition("/")[2] for e in self.list_dir(rel) if e.is_dir]
+
     def abort_transfers(self) -> None:
         """Break off running uploads and downloads; they raise an error.
         Returns at once. New ones are refused, until ``allow_transfers()``."""
@@ -293,7 +301,7 @@ class AdaRemote(Remote):
     # ---- helpers ----
 
     def full(self, rel: str) -> str:
-        return f"{self.root}/{rel}" if rel else self.root
+        return f"{self.root.rstrip('/')}/{rel}" if rel else self.root
 
     def _namespace(self, rel: str, timeout: Optional[float] = None, **params: str):
         from ada.exceptions import AdaNotFoundError
@@ -474,6 +482,16 @@ class AdaRemote(Remote):
 
     def username(self) -> str:
         return self.client.whoami().username or ""
+
+    def home(self) -> str:
+        return self.client.whoami().home or ""
+
+    def folders(self, rel: str) -> list[str]:
+        # Without checksums and locality, which take dCache more time.
+        data = self._namespace(rel, children="true")
+        if data.get("fileType", "DIR") != "DIR":
+            raise RemoteNotFound(rel)
+        return [c["fileName"] for c in data.get("children") or [] if c.get("fileType") == "DIR"]
 
     def check_auth(self) -> None:
         # Ada raises AdaTokenExpiredError when a token expires within 60 s,
