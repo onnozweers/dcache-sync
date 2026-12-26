@@ -75,7 +75,8 @@ class Running:
     def __init__(self, tmp_path, remote, files=0, **options):
         self.root, self.remote = tmp_path / "box", remote
         self.root.mkdir(exist_ok=True)
-        options = {"settle_time": 0, "debounce": 0.05, **options}
+        options = {"settle_time": 0, "debounce": 0.05,
+                   "small_transfers": options.get("transfers", 4), **options}
         config = Config(remote_root="/x", **options)
         config.save(self.root)
         for i in range(files):

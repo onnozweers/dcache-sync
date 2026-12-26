@@ -20,7 +20,7 @@ class Killed(BaseException):
 
 def make(root, remote):
     root.mkdir(exist_ok=True)
-    config = Config(remote_root="/x", settle_time=0, transfers=1)
+    config = Config(remote_root="/x", settle_time=0, transfers=1, small_transfers=1)
     config.save(root)
     time.sleep(0.01)
     return Syncer(root, config, remote)

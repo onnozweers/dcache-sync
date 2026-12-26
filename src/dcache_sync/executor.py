@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from itertools import groupby
@@ -85,6 +86,17 @@ WORDS = {
 #: Announce work of at least this many actions, or this many bytes to transfer.
 MANY = 20
 MUCH = 100_000_000
+#: Files up to this many bytes are small; see Config.small_transfers.
+SMALL = 1_000_000
+
+
+class Lane:
+    """Actions of which at most ``limit`` run at the same time."""
+
+    def __init__(self, actions: list[Action], limit: int) -> None:
+        self.todo = deque(actions)
+        self.limit = limit
+        self.running = 0
 
 
 def _depth(action: Action) -> int:
@@ -98,7 +110,7 @@ def _size(action: Action) -> int:
 
 class Executor:
     def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot,
-                 transfers: int = 4, progress_interval: float = 0,
+                 transfers: int = 4, small_transfers: int = 8, progress_interval: float = 0,
                  retry_delays: Optional[tuple[float, ...]] = None,
                  on_activity: Callable[[Activity], None] = lambda activity: None):
         self.local = local
@@ -106,6 +118,7 @@ class Executor:
         self.state = state
         self.remote_dirs = {p for p, e in remote_snap.entries.items() if e.is_dir} | {""}
         self.transfers = max(1, transfers)
+        self.small_transfers = max(1, small_transfers)
         self.progress_interval = progress_interval
         #: Called for each change, in the thread that carried it out.
         self.on_activity = on_activity
@@ -196,7 +209,7 @@ class Executor:
                 else:
                     levels = [actions]
                 for level in levels:
-                    self._run_parallel(level, report, workers, lambda action: 1)
+                    self._run_parallel([Lane(level, workers)], report, lambda action: 1)
             finally:
                 self.progress = None
 
@@ -206,7 +219,10 @@ class Executor:
             self.progress = progress
             self.remote.on_transfer = progress.add
             try:
-                self._run_parallel(actions, report, self.transfers, _size)
+                large = [a for a in actions if _size(a) > SMALL]
+                small = [a for a in actions if _size(a) <= SMALL]
+                self._run_parallel([Lane(large, self.transfers),
+                                    Lane(small, self.small_transfers)], report, _size)
             finally:
                 self.progress = None
                 self.remote.on_transfer = None
@@ -219,17 +235,33 @@ class Executor:
         finally:
             self.progress.end(ok)
 
-    def _run_parallel(self, actions: list[Action], report: Report, workers: int,
+    def _run_parallel(self, lanes: list[Lane], report: Report,
                       size: Callable[[Action], int]) -> None:
-        workers = min(workers, len(actions))
-        if workers <= 1:
-            for action in actions:
+        """Carry out the actions of all lanes. In total, no more run at the
+        same time than the highest limit. The first lanes go first."""
+        lock = threading.Lock()
+
+        def work() -> None:
+            lane = None
+            while not self._stop.is_set():
+                with lock:
+                    if lane is not None:
+                        lane.running -= 1
+                    lane = next((x for x in lanes if x.todo and x.running < x.limit), None)
+                    if lane is None:
+                        return               # the others can do the rest
+                    lane.running += 1
+                    action = lane.todo.popleft()
                 self._attempt_counted(action, report, size(action))
+
+        workers = min(max(x.limit for x in lanes),
+                      sum(min(x.limit, len(x.todo)) for x in lanes))
+        if workers <= 1:
+            work()
             return
         pool = ThreadPoolExecutor(workers, "dcache-sync-transfer")
         try:
-            for future in as_completed([pool.submit(self._attempt_counted, a, report, size(a))
-                                        for a in actions]):
+            for future in as_completed([pool.submit(work) for _ in range(workers)]):
                 future.result()  # raises fatal errors
         except BaseException as exc:
             self._stop.set()  # don't start any more

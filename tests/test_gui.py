@@ -48,7 +48,8 @@ def app(tmp_path):
     def make(files=0, transfers=2, has_tray=True, start=True, make_syncer=None):
         root = tmp_path / "box"
         root.mkdir()
-        config = Config(remote_root="/x", settle_time=0, debounce=0.05, transfers=transfers)
+        config = Config(remote_root="/x", settle_time=0, debounce=0.05, transfers=transfers,
+                        small_transfers=transfers)
         config.save(root)
         for i in range(files):
             (root / f"{i}.txt").write_text(f"file {i}")

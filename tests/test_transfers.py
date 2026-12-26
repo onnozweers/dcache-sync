@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 
 import pytest
 
@@ -46,10 +47,11 @@ class SlowRemote(FakeRemote):
         self.aborted.set()
 
 
-def make(tmp_path, name, remote, transfers):
+def make(tmp_path, name, remote, transfers, small=None):
     root = tmp_path / name
     root.mkdir()
-    cfg = Config(remote_root="/x", settle_time=0, transfers=transfers)
+    cfg = Config(remote_root="/x", settle_time=0, transfers=transfers,
+                 small_transfers=small or transfers)
     cfg.save(root)
     return root, Syncer(root, cfg, remote)
 
@@ -60,6 +62,42 @@ def fill(root, n=30):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"file {i}")
     time.sleep(0.01)
+
+
+@pytest.mark.parametrize("transfers, small, most_large, most_small", [
+    (2, 6, 2, 6), (6, 2, 6, 2), (1, 1, 1, 1)])
+def test_large_and_small_files(tmp_path, monkeypatch, transfers, small, most_large, most_small):
+    """Each has its own limit, and the highest is the limit for all."""
+    monkeypatch.setattr(executor, "SMALL", 100)
+    remote = SlowRemote()
+    lock, running, seen = threading.Lock(), Counter(), []
+
+    def transfer(func, large, *args):
+        with lock:
+            running[large] += 1
+            seen.append((running[True], running[False]))
+        try:
+            time.sleep(0.03 if large else 0.005)
+            func(*args)
+        finally:
+            with lock:
+                running[large] -= 1
+    put, get = FakeRemote.put, FakeRemote.get
+    remote.put = lambda path, rel: transfer(put, "large" in rel, remote, path, rel)
+    remote.get = lambda rel, path: transfer(get, "large" in rel, remote, rel, path)
+    a, sa = make(tmp_path, "a", remote, transfers, small)
+    b, sb = make(tmp_path, "b", remote, transfers, small)
+    for i in range(12):
+        (a / f"large{i}").write_text("x" * 101)
+    for i in range(200):                     # so these take longer than the large ones
+        (a / f"small{i}").write_text("x" * 100)
+    time.sleep(0.01)
+    for syncer in (sa, sb):
+        seen.clear()
+        assert not syncer.round().report.errors
+        assert max(n for n, _ in seen) == most_large and max(n for _, n in seen) == most_small
+        assert max(n + m for n, m in seen) == max(transfers, small)
+    assert len(remote.files) == 212 == len([p for p in b.iterdir() if p.is_file()])
 
 
 @pytest.mark.parametrize("transfers", [1, 4])

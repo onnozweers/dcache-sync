@@ -198,6 +198,7 @@ class Syncer:
             self.check_limits(p)
         executor = Executor(self.local, self.remote, self.state, self.remote_snap,
                             transfers=self.config.transfers,
+                            small_transfers=self.config.small_transfers,
                             progress_interval=self.config.progress_interval,
                             retry_delays=self.retry_delays,
                             on_activity=self.on_activity)

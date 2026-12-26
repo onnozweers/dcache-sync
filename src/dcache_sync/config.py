@@ -56,8 +56,11 @@ class Config:
     #: Number of dCache API requests to send at the same time, for listing
     #: and making directories, and subscribing to events.
     api_concurrency: int = 8
-    #: Number of files to upload or download at the same time.
+    #: Number of files to upload or download at the same time: large ones, and
+    #: small ones (up to 1 MB). With those, most of the time goes to waiting for
+    #: dCache. There are never more transfers in total than the highest of these.
     transfers: int = 4
+    small_transfers: int = 8
     #: Give up on a transfer when the server sends nothing for this many
     #: seconds. After an upload, large files get more time.
     stall_timeout: float = 900

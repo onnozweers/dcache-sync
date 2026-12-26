@@ -177,10 +177,11 @@ login:
   scan takes about 10 s and subscribing 23 s, with 8 requests at a time
   (`api_concurrency` in `config.json`). `watch` scans twice when it starts, so
   it takes about 45 s to settle. After that it only lists folders that change.
-* 1000 files of 10 kB, with 1, 4 (the default) or 8 transfers at a time
-  (`transfers` in `config.json`): uploading took 322, 55 and 31 s,
-  downloading 262, 45 and 26 s. With files of 250 MB the network was the
-  limit, at about 11 MB/s.
+* 1000 files of 10 kB, with 1, 4 or 8 transfers at a time: uploading took 322,
+  55 and 31 s, downloading 262, 45 and 26 s. With files of 250 MB the network
+  was the limit, at about 11 MB/s. So 8 files of up to 1 MB are transferred at a
+  time (`small_transfers` in `config.json`), but only 4 larger ones
+  (`transfers`), and never more than 8 in total.
 * Making 190 folders in dCache took 33 s one at a time, and 4 s with 8 at a time
   (`api_concurrency`).
 * Ctrl-C during large transfers stops at once, leaves no temporary files, and
@@ -270,7 +271,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 192 tests, no network
+.venv/bin/pytest           # 195 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

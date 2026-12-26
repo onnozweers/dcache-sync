@@ -145,7 +145,7 @@ def test_sync_logs_progress(tmp_path, caplog):
             time.sleep(0.03)
             super().put(local_path, rel)
 
-    cfg = Config(remote_root="/x", settle_time=0, transfers=2, progress_interval=0.02)
+    cfg = Config(remote_root="/x", settle_time=0, small_transfers=2, progress_interval=0.02)
     cfg.save(tmp_path)
     for i in range(8):
         (tmp_path / f"{i}.txt").write_text("x" * 1000)

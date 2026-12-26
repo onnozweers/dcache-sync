@@ -218,7 +218,8 @@ def test_try_at_once_after_sleep_or_a_local_change():
 @pytest.mark.parametrize("transfers", [1, 4])
 def test_dcache_goes_away_during_transfers(tmp_path, transfers):
     remote, clock = Unreliable(), Clock()
-    root, syncer = make(tmp_path, remote, files=30, transfers=transfers)
+    root, syncer = make(tmp_path, remote, files=30, transfers=transfers,
+                        small_transfers=transfers)
     puts = []
 
     def put_error(rel):
