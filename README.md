@@ -29,7 +29,7 @@ Then dcache-sync itself, only for you. This also installs ADA (dcache-pyclient):
 
 ```
 python3 -m venv ~/.local/share/dcache-sync
-~/.local/share/dcache-sync/bin/pip install \
+~/.local/share/dcache-sync/bin/pip install --force-reinstall \
        "dcache-sync[gui] @ git+https://github.com/onnozweers/dcache-sync.git"
 ~/.local/share/dcache-sync/bin/dcache-sync-gui --add-to-menu
 ```
@@ -38,8 +38,7 @@ Now you can start dcache-sync from the menu with applications. Choose "Add
 folder", and to start it when you log in, see the Settings tab. For oidc-agent,
 use `[gui,oidc-agent]`.
 
-To update, run the same `pip install` command with `--force-reinstall`, and start
-dcache-sync again. To uninstall it:
+To update, run the same `pip install` command, and start dcache-sync again. To uninstall it:
 
 ```
 ~/.local/share/dcache-sync/bin/dcache-sync-gui --remove-from-menu
@@ -53,7 +52,7 @@ You need Python 3.9 or newer and `git`. (On Debian and Ubuntu:
 
 ```
 python3 -m venv ~/.local/share/dcache-sync
-~/.local/share/dcache-sync/bin/pip install \
+~/.local/share/dcache-sync/bin/pip install --force-reinstall \
        "dcache-sync[watch] @ git+https://github.com/onnozweers/dcache-sync.git"
 mkdir -p ~/.local/bin
 ln -s ~/.local/share/dcache-sync/bin/dcache-sync ~/.local/bin/
@@ -64,7 +63,8 @@ usually added to your `PATH` then. `[watch]` adds `watchdog`, which notices
 local changes at once; without it, `watch` scans the local folder every 30 s.
 For `--tokenclient`, use `[watch,oidc-agent]`.
 
-To update, run the same `pip install` command with `--force-reinstall`.
+To update, run the same `pip install` command. Without `--force-reinstall`, pip
+keeps an older dcache-sync that has the same version number.
 
 ## Usage
 
