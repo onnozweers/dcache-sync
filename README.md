@@ -143,7 +143,8 @@ crash. Several computers can sync with the same dCache folder.
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
 * No bandwidth limit and no selective sync yet.
-* Progress is a log line every minute (`progress_interval` in `config.json`).
+* Progress is a log line every 10 seconds in the first minute, and then every
+  minute (`progress_interval` in `config.json`).
   The remaining time is an estimate from the amount of data, so it is too
   optimistic when many small files are still to come.
 * A transfer is broken off when the server sends nothing for 15 minutes
@@ -265,7 +266,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 160 tests, no network
+.venv/bin/pytest           # 167 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

@@ -1,6 +1,7 @@
 """A log line now and then during long work, like:
 
-    Transferred 1,234 of 10,000 files, 45.2 of 500.0 GB (9%), 11.3 MB/s, about 11 h 10 min left
+    Uploaded 1,234 of 10,000 files, 45.2 of 500.0 GB (9%), 11.3 MB/s, about 11 h 10 min left
+    Deleted 1,234 of 4,195 files in dCache (29%), about 1 min left
 """
 
 from __future__ import annotations
@@ -19,6 +20,10 @@ logger = logging.getLogger("dcache_sync.progress")
 WINDOW = 10
 #: And for info(), over this many seconds.
 INFO_WINDOW = 20.0
+#: In the first minute there is a line every so many seconds, so that you soon
+#: see that something happens.
+FIRST_INTERVAL = 10.0
+FIRST_REPORTS = 6
 
 
 def format_size(n: float, unit_of: Optional[float] = None) -> str:
@@ -41,16 +46,19 @@ def format_time(seconds: float) -> str:
 
 
 class Progress:
-    """Counts files and bytes, and logs them every ``interval`` seconds.
+    """Counts files and bytes, and logs them every ``interval`` seconds (and
+    more often in the first minute). 0 means never.
 
     Use as a context manager. ``add`` counts bytes of the file that the
     calling thread is working on, so several files can be in progress at once.
-    ``kind`` is for ``info()``; see ProgressInfo.
+    ``kind`` is for ``info()``; see ProgressInfo. ``things`` is for work without
+    bytes, where each action has size 1: what is counted, like "folders".
     """
 
     def __init__(self, verb: str, interval: float, files: Optional[int] = None,
                  size: int = 0, clock: Callable[[], float] = time.monotonic,
-                 kind: str = "") -> None:
+                 kind: str = "", things: str = "") -> None:
+        self.things = things
         self.kind = kind
         self.verb = verb
         self.interval = interval
@@ -79,6 +87,10 @@ class Progress:
             self._thread.join()
 
     def _run(self) -> None:
+        for _ in range(FIRST_REPORTS):
+            if self._stop.wait(min(self.interval, FIRST_INTERVAL)):
+                return
+            logger.info("%s", self.report())
         while not self._stop.wait(self.interval):
             logger.info("%s", self.report())
 
@@ -142,6 +154,9 @@ class Progress:
         percent = 100 * done / total if total else 100
         left = (f"{format_time((total - done) / average)} left" if average > 0
                 else "remaining time unknown")
+        if self.things:
+            return (f"{self.verb} {files:,} of {total_files:,} {self.things} "
+                    f"({percent:.0f}%), {left}")
         amount = format_size(done, total).split()[0]
         return (f"{self.verb} {files:,} of {total_files:,} files, "
                 f"{amount} of {format_size(total)} ({percent:.0f}%), "

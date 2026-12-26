@@ -77,6 +77,28 @@ def test_formats():
     assert format_time(40000) == "about 11 h 7 min" and format_time(200000) == "about 2 days 7 h"
 
 
+def test_line_that_counts_actions():
+    now = [0.0]
+    p = Progress("Deleted", 0, 4195, 4195, clock=lambda: now[0], things="files in dCache")
+    for _ in range(1000):
+        p.begin(1)
+        p.end()
+    now[0] = 50
+    assert p.report() == "Deleted 1,000 of 4,195 files in dCache (24%), about 3 min left"
+
+
+def test_more_lines_in_the_first_minute():
+    p, waits = Progress("Uploaded", 60, 1, 1), []
+
+    class Stop:
+        def wait(self, seconds):
+            waits.append(seconds)
+            return len(waits) == 9
+    p._stop = Stop()
+    p._run()
+    assert waits == [10] * 6 + [60] * 3
+
+
 def test_sync_logs_progress(tmp_path, caplog):
     class Slow(FakeRemote):
         def put(self, local_path, rel):

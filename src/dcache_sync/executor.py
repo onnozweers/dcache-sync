@@ -1,8 +1,9 @@
 """Carry out a plan, carefully.
 
-Uploads and downloads run a few at a time, in threads, and so does making
-folders in dCache. Everything else (renames, deletions, conflicts) is done
-one by one. Different kinds of actions are never done at the same time.
+Uploads and downloads run a few at a time, in threads, and so do deletions
+and making folders in dCache. Everything else (renames, conflicts, local
+deletions) is done one by one. Different kinds of actions are never done at
+the same time.
 
 Every destructive step is preceded by a last check that the file is
 still what the scan saw; if not, the action is skipped and the next
@@ -34,7 +35,8 @@ from dcache_sync.errors import Kind, ServerUnavailable, Stopped, StorageFull, cl
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
 from dcache_sync.planner import Action, Plan, parents
-from dcache_sync.progress import Progress
+from dcache_sync.progress import Progress, format_size
+from dcache_sync.progress import logger as progress_logger
 from dcache_sync.remote import Remote
 from dcache_sync.state import State
 
@@ -42,6 +44,8 @@ logger = logging.getLogger("dcache_sync.sync")
 
 #: Kinds of actions that may run at the same time as others of that kind.
 PARALLEL = ("upload", "download")
+#: And these with as many at a time as other requests to the dCache API.
+PARALLEL_IN_DCACHE = ("mkdir_remote", "delete_remote", "rmdir_remote")
 
 #: Try what failed again after these numbers of seconds. Other files go first.
 RETRY_DELAYS = (10, 60, 300)
@@ -61,6 +65,29 @@ class Report:
     errors: list[tuple[Action, str]] = field(default_factory=list)
     #: Remote directories whose contents changed, to refresh a cached snapshot.
     touched_remote_dirs: set[str] = field(default_factory=set)
+
+
+#: For the messages about each kind of action: during, after, and what.
+WORDS = {
+    "upload": ("Uploading", "Uploaded", "files"),
+    "download": ("Downloading", "Downloaded", "files"),
+    "mkdir_remote": ("Making", "Made", "folders in dCache"),
+    "mkdir_local": ("Making", "Made", "local folders"),
+    "move_remote": ("Renaming", "Renamed", "files in dCache"),
+    "move_local": ("Renaming", "Renamed", "local files"),
+    "conflict": ("Keeping both versions of", "Kept both versions of", "files"),
+    "delete_remote": ("Deleting", "Deleted", "files in dCache"),
+    "delete_local": ("Deleting", "Deleted", "local files"),
+    "rmdir_remote": ("Removing", "Removed", "folders in dCache"),
+    "rmdir_local": ("Removing", "Removed", "local folders"),
+}
+#: Announce work of at least this many actions, or this many bytes to transfer.
+MANY = 20
+MUCH = 100_000_000
+
+
+def _depth(action: Action) -> int:
+    return action.path.count("/")
 
 
 def _size(action: Action) -> int:
@@ -109,6 +136,8 @@ class Executor:
                     raise Stopped()
                 self._failed, self._in_a_row = [], 0
                 self._first_try = not delay
+                if not delay:
+                    self._announce(kind, todo)
                 if kind in PARALLEL:
                     self._transfer(kind, todo, report)
                 else:
@@ -135,30 +164,40 @@ class Executor:
         report.errors.append((action, str(exc) or type(exc).__name__))
         logger.error("Failed: %s: %s", action.describe(), report.errors[-1][1])
 
+    def _announce(self, kind: str, actions: list[Action]) -> None:
+        if self.progress_interval <= 0 or kind not in WORDS:
+            return
+        size = sum(_size(a) for a in actions) if kind in PARALLEL else 0
+        if len(actions) >= MANY or size >= MUCH:
+            verb, _, things = WORDS[kind]
+            progress_logger.info("%s %s %s%s.", verb, f"{len(actions):,}", things,
+                                 f", {format_size(size)}" if size else "")
+
     def _carry_out(self, kind: str, actions: list[Action], report: Report) -> None:
         """All actions that aren't transfers. For the progress, each counts
-        as 1 byte. (Not in the log: each action is there already.)
+        as 1 byte.
 
-        Folders in dCache are made several at a time, but a folder only when
-        the folder that it's in has been made: one level after the other."""
-        def depth(action: Action) -> int:
-            return action.path.count("/")
-        with Progress("", 0, len(actions), len(actions), kind=kind) as progress:
+        In dCache, files are deleted several at a time, and so are folders
+        made and removed. Those go one level after the other, because a folder
+        can only be made in one that exists, and only be removed when empty."""
+        _, verb, things = WORDS.get(kind, ("", "", ""))
+        with Progress(verb, self.progress_interval if verb else 0, len(actions),
+                      len(actions), kind=kind, things=things) as progress:
             self.progress = progress
             try:
-                if kind == "mkdir_remote":
-                    for _, level in groupby(sorted(actions, key=depth), key=depth):
-                        self._run_parallel(list(level), report, self.remote.concurrency,
-                                           lambda action: 1)
+                workers = self.remote.concurrency if kind in PARALLEL_IN_DCACHE else 1
+                if kind in ("mkdir_remote", "rmdir_remote"):
+                    ordered = sorted(actions, key=_depth, reverse=kind == "rmdir_remote")
+                    levels = [list(level) for _, level in groupby(ordered, key=_depth)]
                 else:
-                    for action in actions:
-                        self._attempt_counted(action, report, 1)
+                    levels = [actions]
+                for level in levels:
+                    self._run_parallel(level, report, workers, lambda action: 1)
             finally:
                 self.progress = None
 
     def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
-        verb = "Uploaded" if kind == "upload" else "Downloaded"
-        with Progress(verb, self.progress_interval, len(actions),
+        with Progress(WORDS[kind][1], self.progress_interval, len(actions),
                       sum(_size(a) for a in actions), kind=kind) as progress:
             self.progress = progress
             self.remote.on_transfer = progress.add
@@ -192,7 +231,7 @@ class Executor:
             self._stop.set()  # don't start any more
             if not isinstance(exc, Exception):
                 # Ctrl-C: also break off what's running, which could take hours.
-                logger.info("Stopping the running transfers.")
+                logger.info("Stopping.")
                 self.remote.abort_transfers()
             raise
         finally:

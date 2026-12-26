@@ -64,7 +64,8 @@ class Config:
     #: ``sync`` waits at most this many seconds when dCache can't be reached
     #: (``watch`` waits as long as it takes).
     max_outage: float = 12 * 3600
-    #: Log the progress of long transfers every this many seconds (0: never).
+    #: Log the progress of long work every this many seconds (0: never). In the
+    #: first minute it's every 10 seconds.
     progress_interval: float = 60
 
     #: Use dCache storage events to notice remote changes.
