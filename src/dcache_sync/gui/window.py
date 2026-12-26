@@ -155,10 +155,10 @@ class FolderCard(QFrame):
         self.details.setVisible(bool(details))
         # Not when the total isn't known: Qt's bar for that looks like 100%.
         known = (status.phase in (Phase.SCANNING, Phase.SYNCING)
-                 and progress is not None and bool(progress.total_size))
+                 and progress is not None and progress.fraction is not None)
         self.bar.setVisible(known)
         if known:
-            self.bar.setValue(int(1000 * progress.size / progress.total_size))
+            self.bar.setValue(int(1000 * progress.fraction))
         self.pause_button.setText(tr("Resume") if folder.paused else tr("Pause"))
         self.pause_button.setEnabled(status.phase is not Phase.STOPPED)
         self.stop_button.setVisible(finishing)

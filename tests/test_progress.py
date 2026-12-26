@@ -8,9 +8,10 @@ import time
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from dcache_sync.config import Config
-from dcache_sync.progress import Progress, format_size, format_time
+from dcache_sync.progress import FileCost, Progress, format_size, format_time
 from dcache_sync.remote import AdaRemote
 from dcache_sync.sync import Syncer
 
@@ -32,10 +33,10 @@ def test_line_counts_files_in_progress():
     p.begin(50 * GB)
     p.add(5 * GB)
     now[0] = 1000
-    assert p.report() == ("Uploaded 1 of 1,000 files, 25.0 of 100.0 GB (25%), "
-                          "25.0 MB/s, about 50 min left")
+    assert p.report() == ("Uploaded 1 of 1,000 files, 25.0 of 100.0 GB, "
+                          "25.0 MB/s, 25% done, about 51 min left")
     now[0] = 1060                                   # nothing in the last minute
-    assert "0.0 kB/s, about 53 min left" in p.report()
+    assert "0.0 kB/s, 25% done, about 54 min left" in p.report()
 
 
 def test_data_sent_twice_and_failures_do_not_spoil_the_total():
@@ -47,7 +48,7 @@ def test_data_sent_twice_and_failures_do_not_spoil_the_total():
     assert "1.0 of 3.0 GB" in p.report()
     p.end(ok=False)
     now[0] = 20
-    assert "0 of 2 files, 0.0 of 2.0 GB (0%)" in p.report()
+    assert "0 of 2 files, 0.0 of 2.0 GB, " in p.report()
     assert "remaining time unknown" in p.report()
 
 
@@ -68,7 +69,7 @@ def test_each_thread_has_its_own_file():
     assert "0 of 2 files, 1.0 of 2.0 GB" in p.report()
     ready.wait(5)
     [t.join() for t in threads]
-    assert "2 of 2 files, 2.0 of 2.0 GB (100%)" in p.report()
+    assert "2 of 2 files, 2.0 of 2.0 GB, " in p.report() and "100% done" in p.report()
 
 
 def test_formats():
@@ -85,6 +86,45 @@ def test_line_that_counts_actions():
         p.end()
     now[0] = 50
     assert p.report() == "Deleted 1,000 of 4,195 files in dCache (24%), about 3 min left"
+
+
+@pytest.mark.parametrize("bandwidth, per_file", [(25e6, 0.3), (2e6, 0.3), (25e6, 0.05)])
+def test_few_large_and_many_small_files(bandwidth, per_file):
+    """Like a source tree with two large files: nearly all bytes are in those,
+    but most of the time goes to the small ones."""
+    sizes = [200e6, 257e6] + [14_000] * 4000
+    seconds = [per_file + s / bandwidth for s in sizes]
+    total = sum(seconds)
+    now = [0.0]
+    p = Progress("Uploaded", 0, len(sizes), sum(sizes), clock=lambda: now[0])
+    seen = []
+    for i, (size, time_needed) in enumerate(zip(sizes, seconds)):
+        p.begin(size)
+        now[0] += time_needed
+        p.add(size)
+        p.end()
+        if i % 20 == 0:
+            info = p.info()
+            seen.append((now[0] / total, info.fraction, info.seconds_left, total - now[0]))
+    fractions = [fraction for _, fraction, _, _ in seen]
+    assert fractions == sorted(fractions) and p.info().fraction == 1
+    later = [x for x in seen if 0.3 < x[0] < 0.95]
+    assert all(abs(fraction - real) < 0.2 for real, fraction, _, _ in later)
+    assert all(0.7 < left / real_left < 1.4 for _, _, left, real_left in later)
+
+
+def test_cost_of_a_file():
+    cost = FileCost()
+    for _ in range(50):
+        cost.measured(10_000, 0.3)
+    assert cost.value == FileCost.START      # one size says nothing about the bandwidth
+    for size in (5e6, 1e4, 8e6, 2e4, 3e6, 1e4) * 10:
+        cost.measured(size, 0.3 + size / 5e6)
+    assert 1.4e6 < cost.value < 1.6e6        # 0.3 s at 5 MB/s
+    for _ in range(300):
+        cost.measured(1e6, 0.001)            # nonsense gives no strange results
+        cost.measured(1e3, 5)
+    assert 5e4 <= cost.value <= 2e7
 
 
 def test_more_lines_in_the_first_minute():

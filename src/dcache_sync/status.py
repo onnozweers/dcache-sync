@@ -100,6 +100,9 @@ class ProgressInfo:
     #: only these (None if the speed is not known yet).
     busy_files: int = 0
     busy_seconds_left: Optional[float] = None
+    #: How much of the work is done, from 0 to 1. Not the same as the part of the
+    #: bytes: a small file is also some work. None if not known.
+    fraction: Optional[float] = None
 
     @property
     def transferring(self) -> bool:

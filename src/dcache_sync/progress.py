@@ -1,6 +1,6 @@
 """A log line now and then during long work, like:
 
-    Uploaded 1,234 of 10,000 files, 45.2 of 500.0 GB (9%), 11.3 MB/s, about 11 h 10 min left
+    Uploaded 1,234 of 10,000 files, 45.2 of 500.0 GB, 11.3 MB/s, 9% done, about 11 h 10 min left
     Deleted 1,234 of 4,195 files in dCache (29%), about 1 min left
 """
 
@@ -24,6 +24,40 @@ INFO_WINDOW = 20.0
 #: see that something happens.
 FIRST_INTERVAL = 10.0
 FIRST_REPORTS = 6
+
+
+class FileCost:
+    """How much work a file is, apart from its bytes: checking it before and
+    after, and moving it into place. Expressed in bytes, so 1,000 empty files
+    can be as much work as 1 GB.
+
+    It depends on the network and on dCache, so it's measured: this fits the
+    line ``seconds = a + b * size`` through the files so far. Then a / b is
+    the size that takes as long as the rest of the work for a file.
+    """
+
+    START = 1e6                              # until something is known
+    LIMITS = (5e4, 2e7)
+    FORGET = 0.99                            # older files count less
+
+    def __init__(self) -> None:
+        self.value = self.START
+        self._n = self._x = self._y = self._xx = self._xy = 0.0
+
+    def measured(self, size: int, seconds: float) -> None:
+        def add(total: float, new: float) -> float:
+            return total * self.FORGET + new
+        x = size / 1e6
+        self._n, self._x, self._y = add(self._n, 1), add(self._x, x), add(self._y, seconds)
+        self._xx, self._xy = add(self._xx, x * x), add(self._xy, x * seconds)
+        spread = self._n * self._xx - self._x ** 2
+        if self._n < 5 or spread < 0.01 * self._n ** 2:
+            return                           # all about the same size
+        b = (self._n * self._xy - self._x * self._y) / spread
+        a = (self._y - b * self._x) / self._n
+        if a > 0 and b > 0:
+            low, high = self.LIMITS
+            self.value = min(max(a / b * 1e6, low), high)
 
 
 def format_size(n: float, unit_of: Optional[float] = None) -> str:
@@ -67,10 +101,14 @@ class Progress:
         self.files = 0
         self.size = 0
         self._clock = clock
-        self._busy: dict[int, list[int]] = {}   # thread -> [bytes so far, file size]
+        #: Thread -> [bytes so far, file size, start time].
+        self._busy: dict[int, list] = {}
+        self._cost = None if things else FileCost()
+        self._fraction = 0.0
         self._lock = threading.Lock()
-        self._history = deque([(clock(), 0)], maxlen=WINDOW + 1)
-        self._samples = deque([(clock(), 0)])    # as _history, for info()
+        # Time, bytes and files done.
+        self._history = deque([(clock(), 0, 0)], maxlen=WINDOW + 1)
+        self._samples = deque([(clock(), 0, 0)])    # as _history, for info()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -98,7 +136,7 @@ class Progress:
 
     def begin(self, size: int) -> None:
         with self._lock:
-            self._busy[threading.get_ident()] = [0, size]
+            self._busy[threading.get_ident()] = [0, size, self._clock()]
 
     def add(self, n: int) -> None:
         with self._lock:
@@ -109,8 +147,10 @@ class Progress:
 
     def end(self, ok: bool = True) -> None:
         with self._lock:
-            _, size = self._busy.pop(threading.get_ident())
+            _, size, start = self._busy.pop(threading.get_ident())
             if ok:
+                if self._cost is not None:
+                    self._cost.measured(size, self._clock() - start)
                 self.files += 1
                 self.size += size
             elif self.total_files is not None:  # failed or postponed: no longer to do
@@ -119,45 +159,63 @@ class Progress:
 
     # ---- reporting ----
 
+    def _work(self, size: float, files: int) -> float:
+        """In bytes."""
+        return size + files * (self._cost.value if self._cost is not None else 0)
+
+    def _now(self) -> tuple[tuple[float, int, int], float]:
+        """Time, bytes and files done; and the work that is left. Needs the lock."""
+        done = self.size + sum(n for n, _, _ in self._busy.values())
+        left = 0.0
+        if self.total_files is not None:
+            left = max(0.0, self._work(self.total_size - done, self.total_files - self.files))
+            total = self._work(self.total_size, self.total_files)
+            # Never back, when the cost of a file turns out to be different.
+            self._fraction = max(self._fraction, 1 - left / total if total else 1.0)
+        return (self._clock(), done, self.files), left
+
+    def _pace(self, first: tuple[float, int, int], last: tuple[float, int, int]) -> float:
+        """Work per second."""
+        return max(0.0, self._work(last[1] - first[1], last[2] - first[2])
+                   / max(last[0] - first[0], 1e-9))
+
     def info(self) -> ProgressInfo:
         """The same as numbers. To be called about every second."""
         with self._lock:
-            done = self.size + sum(n for n, _ in self._busy.values())
-            files, total_files, total = self.files, self.total_files, self.total_size
+            now, left = self._now()
+            total_files, total = self.total_files, self.total_size
             busy = len(self._busy)
-            busy_left = sum(size - n for n, size in self._busy.values())
-            now = self._clock()
-            self._samples.append((now, done))
-            while len(self._samples) > 2 and now - self._samples[0][0] > INFO_WINDOW:
+            busy_left = self._work(sum(size - n for n, size, _ in self._busy.values()), busy)
+            self._samples.append(now)
+            while len(self._samples) > 2 and now[0] - self._samples[0][0] > INFO_WINDOW:
                 self._samples.popleft()
-            first_time, first_done = self._samples[0]
-        speed = max(0.0, done - first_done) / max(now - first_time, 1e-9)
+            first = self._samples[0]
+            pace, fraction = self._pace(first, now), self._fraction
+        speed = max(0.0, now[1] - first[1]) / max(now[0] - first[0], 1e-9)
         known = total_files is not None
         return ProgressInfo(
-            self.kind, files, done, total_files, total if known else None, speed,
-            max(0, total - done) / speed if known and speed > 0 else None,
-            busy, busy_left / speed if speed > 0 else 0.0 if not busy_left else None)
+            self.kind, now[2], now[1], total_files, total if known else None, speed,
+            left / pace if known and pace > 0 else None,
+            busy, busy_left / pace if pace > 0 else 0.0 if not busy_left else None,
+            fraction if known else None)
 
     def report(self) -> str:
         with self._lock:
-            done = self.size + sum(n for n, _ in self._busy.values())
-            files, total_files, total = self.files, self.total_files, self.total_size
-        now = self._clock()
-        last_time, last_done = self._history[-1]
-        self._history.append((now, done))
-        first_time, first_done = self._history[0]
-        speed = max(0.0, done - last_done) / max(now - last_time, 1e-9)
-        average = (done - first_done) / max(now - first_time, 1e-9)
+            now, work_left = self._now()
+            total_files, total = self.total_files, self.total_size
+            last, first = self._history[-1], self._history[0]
+            self._history.append(now)
+            pace, percent = self._pace(first, now), 100 * self._fraction
+        _, done, files = now
+        speed = max(0.0, done - last[1]) / max(now[0] - last[0], 1e-9)
 
         if total_files is None:
             return f"{self.verb} {files:,} files, {format_size(done)}, {format_size(speed)}/s"
-        percent = 100 * done / total if total else 100
-        left = (f"{format_time((total - done) / average)} left" if average > 0
-                else "remaining time unknown")
+        left = f"{format_time(work_left / pace)} left" if pace > 0 else "remaining time unknown"
         if self.things:
             return (f"{self.verb} {files:,} of {total_files:,} {self.things} "
                     f"({percent:.0f}%), {left}")
         amount = format_size(done, total).split()[0]
         return (f"{self.verb} {files:,} of {total_files:,} files, "
-                f"{amount} of {format_size(total)} ({percent:.0f}%), "
-                f"{format_size(speed)}/s, {left}")
+                f"{amount} of {format_size(total)}, "
+                f"{format_size(speed)}/s, {percent:.0f}% done, {left}")

@@ -170,6 +170,7 @@ def test_skipped_files_are_counted(watching):
 def test_progress_in_numbers():
     now = [0.0]
     progress = Progress("Uploaded", 0, 4, 400, clock=lambda: now[0], kind="upload")
+    progress._cost.value = 0                 # count only bytes
     assert progress.info().seconds_left is None
     progress.begin(100)
     now[0] = 2
@@ -208,6 +209,7 @@ def test_progress_while_making_folders(watching):
 def test_time_to_finish_the_running_transfers():
     now = [0.0]
     progress = Progress("Uploaded", 0, 10, 10_000, clock=lambda: now[0], kind="upload")
+    progress._cost.value = 0                 # count only bytes
     assert (progress.info().busy_files, progress.info().busy_seconds_left) == (0, 0)
     progress.begin(1000)
     assert progress.info().busy_seconds_left is None     # speed not known yet
