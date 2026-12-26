@@ -347,13 +347,14 @@ def test_scanning_is_broken_off(tmp_path, monkeypatch):
 def test_connection_after_aborting():
     remote = AdaRemote(SimpleNamespace(_api=None), "/x")
     closed = []
-    remote._webdav = SimpleNamespace(close=lambda: closed.append(True))
+    client = SimpleNamespace(_transport=None, _mounts={})
+    remote._webdav = SimpleNamespace(_client=client, close=lambda: closed.append(True))
     remote.abort_transfers()
-    assert closed
+    assert not closed                        # other threads may still use it
     with pytest.raises(Stopped):
         remote.webdav()                      # no new connection
     remote.allow_transfers()
-    assert remote._webdav is None            # the next transfer makes a new one
+    assert closed and remote._webdav is None  # the next transfer makes a new one
 
 
 # ---- finishing the running transfers first ----

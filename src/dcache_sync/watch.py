@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from dcache_sync.config import META_DIR
+from dcache_sync.connections import hang_up
 from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage
 from dcache_sync.planner import UNAVAILABLE
@@ -53,6 +54,9 @@ class EventsUnavailable(Exception):
 
 class RemoteEvents(threading.Thread):
     """Follows dCache storage events and puts changed directories on a queue."""
+
+    #: Seconds; normally it stops at once.
+    STOP_TIME = 1
 
     def __init__(self, remote: AdaRemote, root: Path, out: queue.Queue) -> None:
         super().__init__(daemon=True, name="dcache-sync-events")
@@ -309,7 +313,11 @@ class RemoteEvents(threading.Thread):
             self.out.put(rel)
 
     def stop(self) -> None:
+        """Only while there are no other requests."""
         self.stop_event.set()
+        if self.is_alive():
+            hang_up(self.remote.api._client)     # it's waiting for events
+            self.join(self.STOP_TIME)
 
 
 class LocalEvents:

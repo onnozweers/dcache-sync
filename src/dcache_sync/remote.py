@@ -21,6 +21,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from dcache_sync.checksum import DCACHE_NAMES
+from dcache_sync.connections import hang_up
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.models import Entry, Snapshot, parent_of
 
@@ -365,7 +366,13 @@ class AdaRemote(Remote):
 
         stall_timeout = self.stall_timeout
 
+        def check() -> None:
+            # It was still connecting when the others were broken off.
+            if self._aborted:
+                raise Stopped()
+
         def count(n: int) -> None:
+            check()
             if self.on_transfer is not None:
                 self.on_transfer(n)
 
@@ -386,6 +393,7 @@ class AdaRemote(Remote):
                 self.inner = inner
 
             def handle_request(self, request):
+                check()
                 limit = stall_timeout
                 if request.method == "PUT":
                     limit += int(request.headers.get("content-length", 0)) / REREAD_SPEED
@@ -469,11 +477,13 @@ class AdaRemote(Remote):
         self._aborted = True
         client = self._webdav
         if client is not None:
-            client.close()  # closes the connections that are in use, too
+            hang_up(client._client)
 
     def allow_transfers(self) -> None:
         if self._aborted:
-            self._webdav = None  # its connections may have been closed
+            if self._webdav is not None:  # nothing uses it any more
+                self._webdav.close()
+            self._webdav = None
             self._aborted = False
 
     def close(self) -> None:
