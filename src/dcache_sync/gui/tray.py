@@ -15,6 +15,8 @@ from dcache_sync.status import Phase, Status
 
 class Tray(QSystemTrayIcon):
     open_wanted = Signal()
+    #: A notification was clicked; whether it's about the Activity tab.
+    details_wanted = Signal(bool)
     pause_wanted = Signal()
     quit_wanted = Signal()
 
@@ -26,12 +28,16 @@ class Tray(QSystemTrayIcon):
         self.state.setEnabled(False)
         self.menu.addSeparator()
         self.menu.addAction(tr("Open dcache-sync"), self.open_wanted.emit)
+        if len(folders) == 1:
+            self.menu.addAction(tr("Open folder"), folders[0].open)
         self.pause = self.menu.addAction("", self.pause_wanted.emit)
         self.stop = self.menu.addAction(tr("Stop now"), self._stop_now)
         self.menu.addSeparator()
         self.menu.addAction(tr("Quit"), self.quit_wanted.emit)
         self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
+        self._about_activity = False
+        self.messageClicked.connect(lambda: self.details_wanted.emit(self._about_activity))
         self._shown: tuple = ()
         for folder in folders:
             folder.changed.connect(self.refresh)
@@ -40,6 +46,10 @@ class Tray(QSystemTrayIcon):
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (self.ActivationReason.Trigger, self.ActivationReason.DoubleClick):
             self.open_wanted.emit()
+
+    def notify(self, title: str, text: str, about_activity: bool) -> None:
+        self._about_activity = about_activity
+        self.showMessage(title, text, self.icon())
 
     def _stop_now(self) -> None:
         for folder in self.folders:

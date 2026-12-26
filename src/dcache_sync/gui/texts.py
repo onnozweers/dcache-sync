@@ -8,7 +8,7 @@ from typing import Optional
 from PySide6.QtCore import QCoreApplication
 
 from dcache_sync.progress import format_size
-from dcache_sync.status import Phase, ProgressInfo, Status
+from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status
 
 
 def tr(text: str, n: int = -1, **values: object) -> str:
@@ -65,25 +65,43 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
     if phase is Phase.IDLE:
         parts = []
         if status.errors:
-            parts.append(tr("They will be tried again. The reason is in the log."))
+            parts.append(tr("Trying again later. The reason is in the Activity tab."))
         if status.skipped:
-            parts.append(tr("%n file(s) skipped, for example because they are only on tape",
+            parts.append(tr("%n file(s) skipped; see the Activity tab.",
                             status.skipped))
         return " ".join(parts)
     if phase is Phase.CONFIRM and status.question is not None:
-        q = status.question
-        parts = [tr("Nothing was deleted yet.")]
-        if q.in_dcache:
-            parts.append(tr("%n file(s) disappeared from this computer.", len(q.in_dcache)))
-        if q.locally:
-            parts.append(tr("%n file(s) disappeared from dCache.", len(q.locally)))
-        # Until there are buttons for it.
-        parts.append(tr("If they may be deleted on the other side too, quit this program and "
-                        "run: dcache-sync sync --allow-mass-delete"))
-        return " ".join(parts)
+        return many_deletes(status.question)
     if phase is Phase.OFFLINE:
         return tr("Syncing goes on by itself when dCache is back.")
     return status.message
+
+
+def many_deletes(q: MassDelete) -> str:
+    parts = [tr("Nothing was deleted yet.")]
+    if q.in_dcache:
+        parts.append(tr("%n file(s) disappeared from this computer.", len(q.in_dcache)))
+    if q.locally:
+        parts.append(tr("%n file(s) disappeared from dCache.", len(q.locally)))
+    parts.append(tr("Should they be deleted on the other side too, or restored?"))
+    return " ".join(parts)
+
+
+def change(kind: str) -> str:
+    """What was done, for the Activity tab."""
+    return {
+        "upload": tr("Uploaded"),
+        "download": tr("Downloaded"),
+        "mkdir_remote": tr("New folder in dCache"),
+        "mkdir_local": tr("New folder"),
+        "move_remote": tr("Renamed in dCache"),
+        "move_local": tr("Renamed"),
+        "conflict": tr("Conflict"),
+        "delete_remote": tr("Deleted in dCache"),
+        "delete_local": tr("Moved to the trash"),
+        "rmdir_remote": tr("Folder removed in dCache"),
+        "rmdir_local": tr("Folder removed"),
+    }.get(kind, kind)
 
 
 def progress_text(p: ProgressInfo) -> str:

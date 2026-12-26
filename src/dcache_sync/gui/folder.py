@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 
 from dcache_sync.config import Config
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
-from dcache_sync.status import Phase, ProgressInfo, Status
+from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Status
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
 
@@ -29,6 +31,8 @@ class Folder(QObject):
     changed = Signal()
     #: The thread has ended.
     ended = Signal()
+    #: Changes that were carried out: a list of Activity, oldest first.
+    activity = Signal(list)
 
     _status_from_thread = Signal(object)
     _ended_in_thread = Signal(object)
@@ -39,7 +43,13 @@ class Folder(QObject):
         self.status = Status(Phase.STARTING)
         #: Refreshed every second.
         self.progress: Optional[ProgressInfo] = None
+        #: What could not be synced in the last complete round.
+        self.problems: tuple[Problem, ...] = ()
+        #: The question that was answered, until something happens with it.
+        self.answered: Optional[MassDelete] = None
         self.remote_root = ""
+        self.remote_trash: Optional[str] = None
+        self._new: deque[Activity] = deque()     # filled by other threads
         self._make_syncer = make_syncer
         self._watcher: Optional[Watcher] = None
         self._thread: Optional[threading.Thread] = None
@@ -85,6 +95,18 @@ class Folder(QObject):
             self.start()
         self._refresh()
 
+    def answer(self, question: MassDelete, delete: bool) -> None:
+        """May these files be deleted? Otherwise they are copied back."""
+        with self._lock:
+            if self._watcher is None:
+                return
+            if delete:
+                self._watcher.confirm_deletes(question)
+            else:
+                self._watcher.restore_deleted(question)
+        self.answered = question
+        self._refresh()
+
     def stop(self, finish: bool = False) -> None:
         """Stop for good; ``ended`` follows."""
         self._stopping = True
@@ -103,6 +125,10 @@ class Folder(QObject):
             self.stop()
         else:
             self.pause()
+
+    def open(self) -> None:
+        """Show it in the file manager."""
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
 
     @property
     def running(self) -> bool:
@@ -128,10 +154,16 @@ class Folder(QObject):
     def _refresh(self) -> None:
         watcher = self._watcher
         self.progress = watcher.progress if watcher is not None else None
+        new = [self._new.popleft() for _ in range(len(self._new))]
+        if new:
+            self.activity.emit(new)
         self.changed.emit()
 
     def _set_status(self, status: Status) -> None:
         self.status = status
+        self.answered = None
+        if status.phase is Phase.IDLE:
+            self.problems = status.problems
         self._refresh()
 
     def _on_ended(self, status: Optional[Status]) -> None:
@@ -153,7 +185,8 @@ class Folder(QObject):
     def _run(self) -> None:
         problem: Optional[Status] = None
         try:
-            self.remote_root = Config.load(self.root).remote_root
+            config = Config.load(self.root)
+            self.remote_root, self.remote_trash = config.remote_root, config.remote_trash
             with FolderLock(self.root):
                 syncer = self._make_syncer(self.root)
                 try:
@@ -173,6 +206,7 @@ class Folder(QObject):
 
     def _watch(self, syncer: Syncer) -> None:
         watcher = Watcher(syncer)
+        syncer.on_activity = self._new.append
         watcher.on_status = self._status_from_thread.emit
         with self._lock:
             # The user may have clicked while we were starting.

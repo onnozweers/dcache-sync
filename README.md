@@ -49,6 +49,10 @@ with `[gui]` instead of `[watch]`, and start it with:
 dcache-sync-gui ~/dCache                    # next time, the folder is not needed
 ```
 
+The Activity tab shows what was synced, and what could not be synced and why. You
+get a notification for a conflict, a rejected login, a full disk or quota, and
+when many files would be deleted; then you can delete or restore them.
+
 It does the same as `watch`, so don't run both. Syncing goes on when you close the
 window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
 tray icon needs an extension like AppIndicator (Ubuntu has it already); without
@@ -155,8 +159,8 @@ crash. Several computers can sync with the same dCache folder.
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
 * An interrupted transfer of a file starts again from the beginning.
-* The window with the tray icon is new, and can only show and pause one folder
-  that was set up with `dcache-sync init`. More is being worked on.
+* The window with the tray icon is new, and works for one folder that was set up
+  with `dcache-sync init`. More is being worked on.
 * A local file that is open on Windows can't be replaced. The download
   is retried next round.
 
@@ -266,7 +270,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 170 tests, no network
+.venv/bin/pytest           # 187 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

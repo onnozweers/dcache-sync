@@ -30,7 +30,7 @@ from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage
 from dcache_sync.planner import UNAVAILABLE
 from dcache_sync.remote import AdaRemote, parallel_map
-from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status
+from dcache_sync.status import MassDelete, Phase, Problem, ProgressInfo, Status
 from dcache_sync.sync import MassDeleteError, Syncer
 
 logger = logging.getLogger("dcache_sync.watch")
@@ -516,7 +516,10 @@ class Watcher:
             self._retry_soon = bool(report.errors) or any(
                 skip.reason == UNAVAILABLE for skip in result.plan.skipped)
             self._set_status(Phase.IDLE, errors=len(report.errors),
-                             skipped=len(result.plan.skipped))
+                             skipped=len(result.plan.skipped),
+                             problems=tuple(
+                                 [Problem(a.path, text, True) for a, text in report.errors]
+                                 + [Problem(s.path, s.reason) for s in result.plan.skipped]))
             return
 
     def _use_answer(self) -> None:

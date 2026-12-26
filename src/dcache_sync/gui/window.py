@@ -1,21 +1,23 @@
-"""The window, with for now only the Status tab."""
+"""The window, with its Status tab."""
 
 from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QPalette
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
 from dcache_sync.gui import texts
+from dcache_sync.gui.activity import ActivityTab
+from dcache_sync.gui.deletes import DeletesDialog, confirm
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.icons import status_icon
 from dcache_sync.gui.texts import tr
-from dcache_sync.status import Phase
+from dcache_sync.status import MassDelete, Phase
 
 #: Finish the current files without asking if it takes at most this many seconds.
 DONT_ASK = 5
@@ -25,6 +27,8 @@ class FolderCard(QFrame):
     """One folder in the Status tab."""
 
     pause_clicked = Signal()
+    #: Show which files are not synced.
+    problems_wanted = Signal()
 
     def __init__(self, folder: Folder) -> None:
         super().__init__()
@@ -52,11 +56,21 @@ class FolderCard(QFrame):
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
         self.open_button = QPushButton(tr("Open folder"))
-        self.open_button.clicked.connect(self._open)
+        self.open_button.clicked.connect(folder.open)
         self.pause_button = QPushButton()
         self.pause_button.clicked.connect(self.pause_clicked)
         self.stop_button = QPushButton(tr("Stop now"))
         self.stop_button.clicked.connect(folder.stop_now)
+        self.show_button = QPushButton(tr("Show files"))
+        self.show_button.clicked.connect(self._show_files)
+        # Only when many files would be deleted.
+        self.restore_button = QPushButton(tr("Restore them"))
+        self.restore_button.clicked.connect(self._restore)
+        self.delete_button = QPushButton(tr("Delete them"))
+        self.delete_button.clicked.connect(self._delete)
+        #: Open windows about those files.
+        self.dialog: Optional[DeletesDialog] = None
+        self.box: Optional[QMessageBox] = None
 
         text = QVBoxLayout()
         text.addWidget(self.name)
@@ -69,6 +83,9 @@ class FolderCard(QFrame):
         buttons.addWidget(self.open_button)
         buttons.addWidget(self.pause_button)
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.show_button)
+        buttons.addWidget(self.restore_button)
+        buttons.addWidget(self.delete_button)
         buttons.addStretch()
         text.addSpacing(6)
         text.addLayout(buttons)
@@ -79,8 +96,52 @@ class FolderCard(QFrame):
         folder.changed.connect(self.refresh)
         self.refresh()
 
-    def _open(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder.root)))
+    # ---- many deletions ----
+
+    def _show_files(self) -> None:
+        question = self.folder.status.question
+        if question is None:
+            self.problems_wanted.emit()
+            return
+        self._close_dialogs()
+        dialog = self.dialog = DeletesDialog(self.window(), self.folder, question)
+        dialog.delete_clicked.connect(lambda: self._delete(question=question))
+        dialog.restore_clicked.connect(lambda: self._restore(question=question))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.finished.connect(lambda _: self._forget("dialog", dialog))
+        dialog.open()
+
+    # The question as it was shown: if it's about more files by now, those are
+    # not covered by the answer, and there will be a new question.
+    def _delete(self, _checked: bool = False, question: Optional[MassDelete] = None) -> None:
+        question = question or self.folder.status.question
+        if question is None:
+            return
+        box = self.box = confirm(self.dialog or self.window(), self.folder, question,
+                                 lambda: self._answer(question, True))
+        if box is not None:
+            box.finished.connect(lambda _: self._forget("box", box))
+
+    def _restore(self, _checked: bool = False, question: Optional[MassDelete] = None) -> None:
+        question = question or self.folder.status.question
+        if question is not None:
+            self._answer(question, False)
+
+    def _answer(self, question: MassDelete, delete: bool) -> None:
+        self.folder.answer(question, delete)
+        if self.dialog is not None:
+            self.dialog.accept()
+
+    def _forget(self, name: str, dialog: QWidget) -> None:
+        if getattr(self, name) is dialog:
+            setattr(self, name, None)
+
+    def _close_dialogs(self) -> None:
+        for dialog in (self.box, self.dialog):
+            if dialog is not None:
+                dialog.reject()
+
+    # ---- showing ----
 
     def refresh(self) -> None:
         folder, status, progress = self.folder, self.folder.status, self.folder.progress
@@ -101,6 +162,14 @@ class FolderCard(QFrame):
         self.pause_button.setText(tr("Resume") if folder.paused else tr("Pause"))
         self.pause_button.setEnabled(status.phase is not Phase.STOPPED)
         self.stop_button.setVisible(finishing)
+        asking = status.phase is Phase.CONFIRM and status.question is not None
+        self.show_button.setVisible(
+            asking or status.phase is Phase.IDLE and bool(status.problems))
+        for button in (self.restore_button, self.delete_button):
+            button.setVisible(asking)
+            button.setEnabled(folder.answered is None)
+        if status.phase in (Phase.SYNCING, Phase.IDLE, Phase.STOPPED):
+            self._close_dialogs()            # it has been solved in another way
 
 
 class Window(QTabWidget):
@@ -111,7 +180,7 @@ class Window(QTabWidget):
         super().__init__()
         self.has_tray = has_tray
         self.setWindowTitle("dcache-sync")
-        self.resize(620, 340)
+        self.resize(720, 420)
         self.cards = [FolderCard(f) for f in folders]
         page = QWidget()
         column = QVBoxLayout(page)
@@ -132,6 +201,13 @@ class Window(QTabWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.addTab(scroll, tr("Status"))
+        self.activity = ActivityTab(folders)
+        self.addTab(self.activity, tr("Activity"))
+        for card in self.cards:
+            card.problems_wanted.connect(self.show_activity)
+
+    def show_activity(self) -> None:
+        self.setCurrentWidget(self.activity)
 
     def bring_up(self) -> None:
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)

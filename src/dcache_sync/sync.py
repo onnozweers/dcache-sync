@@ -18,7 +18,7 @@ from dcache_sync.outage import Outage
 from dcache_sync.planner import DELETES, Plan, Skip, plan
 from dcache_sync.remote import Remote
 from dcache_sync.state import State, Uploads
-from dcache_sync.status import MassDelete, Phase, ProgressInfo
+from dcache_sync.status import Activity, MassDelete, Phase, ProgressInfo
 
 logger = logging.getLogger("dcache_sync.sync")
 
@@ -87,6 +87,8 @@ class Syncer:
         self._executor: Optional[Executor] = None
         #: Called at the start of each part of a round: SCANNING or SYNCING.
         self.on_phase: Callable[[Phase], None] = lambda phase: None
+        #: Called for each change that was carried out, from several threads.
+        self.on_activity: Callable[[Activity], None] = lambda activity: None
         #: Deletions, as (kind, path), that the user agreed to: these don't
         #: count for the limits.
         self.approved: frozenset[tuple[str, str]] = frozenset()
@@ -197,7 +199,8 @@ class Syncer:
         executor = Executor(self.local, self.remote, self.state, self.remote_snap,
                             transfers=self.config.transfers,
                             progress_interval=self.config.progress_interval,
-                            retry_delays=self.retry_delays)
+                            retry_delays=self.retry_delays,
+                            on_activity=self.on_activity)
         self._executor = executor
         try:
             if self.cancelled.is_set():

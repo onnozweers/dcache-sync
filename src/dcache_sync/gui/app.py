@@ -100,6 +100,7 @@ class App:
     def build(self) -> None:
         from dcache_sync.config import Config
         from dcache_sync.gui.folder import Folder
+        from dcache_sync.gui.notify import Notifier
         from dcache_sync.gui.tray import Tray
         from dcache_sync.gui.window import Window
 
@@ -121,7 +122,26 @@ class App:
             self.tray.open_wanted.connect(self.window.bring_up)
             self.tray.pause_wanted.connect(lambda: self.toggle_pause(self.folders))
             self.tray.quit_wanted.connect(self.quit)
+            self.tray.details_wanted.connect(self._show_details)
             self.tray.show()
+        self.notifier = Notifier(self.folders, self._notify)
+
+    # ---- notifications ----
+
+    def _notify(self, title: str, text: str, about_activity: bool) -> None:
+        if self.window.isActiveWindow() and not about_activity:
+            return                           # you're looking at it
+        if self.tray is not None:
+            self.tray.notify(title, text, about_activity)
+        else:
+            self.qt.alert(self.window)       # makes the task bar blink
+
+    def _show_details(self, about_activity: bool) -> None:
+        if about_activity:
+            self.window.show_activity()
+        else:
+            self.window.setCurrentIndex(0)
+        self.window.bring_up()
 
     # ---- one instance ----
 

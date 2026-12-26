@@ -39,6 +39,7 @@ from dcache_sync.progress import Progress, format_size
 from dcache_sync.progress import logger as progress_logger
 from dcache_sync.remote import Remote
 from dcache_sync.state import State
+from dcache_sync.status import Activity
 
 logger = logging.getLogger("dcache_sync.sync")
 
@@ -98,13 +99,16 @@ def _size(action: Action) -> int:
 class Executor:
     def __init__(self, local: LocalFS, remote: Remote, state: State, remote_snap: Snapshot,
                  transfers: int = 4, progress_interval: float = 0,
-                 retry_delays: Optional[tuple[float, ...]] = None):
+                 retry_delays: Optional[tuple[float, ...]] = None,
+                 on_activity: Callable[[Activity], None] = lambda activity: None):
         self.local = local
         self.remote = remote
         self.state = state
         self.remote_dirs = {p for p, e in remote_snap.entries.items() if e.is_dir} | {""}
         self.transfers = max(1, transfers)
         self.progress_interval = progress_interval
+        #: Called for each change, in the thread that carried it out.
+        self.on_activity = on_activity
         self.retry_delays = RETRY_DELAYS if retry_delays is None else retry_delays
         #: Of the current kind of action.
         self.progress: Optional[Progress] = None
@@ -250,6 +254,10 @@ class Executor:
             self._in_a_row = 0
             if action.kind not in ("record", "drop"):
                 logger.info("%s", action.describe())
+                if action.kind != "conflict":        # told already
+                    self.on_activity(Activity(
+                        action.kind, action.path, action.source,
+                        _size(action) if action.kind in PARALLEL else None))
             return True
         except Changed as exc:
             report.retry.append((action, str(exc)))
@@ -396,6 +404,8 @@ class Executor:
         self.local.move(a.path, new_name)
         self.state.drop(a.path)
         logger.warning("Conflict on '%s': local version kept as '%s'.", a.path, new_name)
+        # Now, because if the rest fails, it's no longer a conflict next time.
+        self.on_activity(Activity("conflict", a.path, new_name))
         if online:
             self._fetch(a.path, a.remote, expect_local=None)
         moved = self.local.stat_entry(new_name, a.local.checksums)

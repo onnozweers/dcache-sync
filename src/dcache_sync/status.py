@@ -42,6 +42,30 @@ class MassDelete:
 
 
 @dataclass(frozen=True)
+class Activity:
+    """One change that was carried out."""
+
+    #: The kind of Action, like "upload" or "delete_local".
+    kind: str
+    path: str
+    #: The old path, after renaming. For a conflict: where our version is now.
+    other: Optional[str] = None
+    #: In bytes, if there was something to transfer.
+    size: Optional[int] = None
+    when: float = field(default_factory=time.time, compare=False)
+
+
+@dataclass(frozen=True)
+class Problem:
+    """A file or folder that is not synced now."""
+
+    path: str
+    reason: str
+    #: It went wrong and is tried again. Otherwise it's skipped on purpose.
+    failed: bool = False
+
+
+@dataclass(frozen=True)
 class Status:
     phase: Phase
     #: The error, for OFFLINE, AUTH, FULL and ERROR.
@@ -49,6 +73,8 @@ class Status:
     #: Number of files that failed or were skipped in the last complete round.
     errors: int = 0
     skipped: int = 0
+    #: Which files those are.
+    problems: tuple[Problem, ...] = ()
     question: Optional[MassDelete] = None
     #: When this started (``time.time()``).
     since: float = field(default_factory=time.time, compare=False)
