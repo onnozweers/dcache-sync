@@ -16,7 +16,7 @@ class Phase(Enum):
     STARTING = "starting"
     SCANNING = "scanning"      # looking for changes
     SYNCING = "syncing"        # carrying them out
-    IDLE = "idle"              # up to date, apart from Status.errors and .skipped
+    IDLE = "idle"              # up to date, apart from .errors, .skipped and .pending
     PAUSED = "paused"
     OFFLINE = "offline"        # dCache can't be reached; goes on by itself
     AUTH = "auth"              # dCache rejects the credentials
@@ -76,6 +76,10 @@ class Status:
     #: Which files those are.
     problems: tuple[Problem, ...] = ()
     question: Optional[MassDelete] = None
+    #: With IDLE: something has changed since the last round looked, so there
+    #: will be another round soon. (Set by the user interface; see
+    #: ``Watcher.pending``.)
+    pending: bool = False
     #: When this started (``time.time()``).
     since: float = field(default_factory=time.time, compare=False)
 

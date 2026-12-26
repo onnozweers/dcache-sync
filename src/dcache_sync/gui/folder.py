@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -188,6 +189,10 @@ class Folder(QObject):
     def _refresh(self) -> None:
         watcher = self._watcher
         self.progress = watcher.progress if watcher is not None else None
+        if self.status.phase is Phase.IDLE:
+            pending = watcher is not None and watcher.pending
+            if pending != self.status.pending:
+                self.status = replace(self.status, pending=pending)
         new = [self._new.popleft() for _ in range(len(self._new))]
         if new:
             self.activity.emit(new)

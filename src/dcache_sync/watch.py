@@ -334,6 +334,8 @@ class LocalEvents:
 
         class Handler(FileSystemEventHandler):
             def on_any_event(self, event):
+                if event.event_type in ("opened", "closed_no_write"):
+                    return                   # only reading, like we do ourselves
                 paths = [getattr(event, "src_path", ""), getattr(event, "dest_path", "")]
                 if all(not p or str(p).startswith(meta) for p in paths):
                     return
@@ -394,6 +396,7 @@ class Watcher:
         self._events_next = 0.0
         self._events_told = False
         self._retry_soon = False
+        self._settling = False
 
     # ---- for a user interface ----
 
@@ -402,6 +405,12 @@ class Watcher:
         """How far the current part of a round is, if there is one. To be
         called about every second."""
         return self.syncer.progress
+
+    @property
+    def pending(self) -> bool:
+        """Whether something has changed that the last round didn't see, for
+        instance while it was busy. Then "up to date" isn't true yet."""
+        return self._settling or self._full_needed or not self.queue.empty()
 
     @property
     def finishing(self) -> bool:
@@ -466,6 +475,7 @@ class Watcher:
             self.on_status(status)
 
     def _on_phase(self, phase: Phase) -> None:
+        self._settling = False
         # When we try whether a problem is over, it still exists until files
         # are being synced.
         if phase is Phase.SYNCING or not self.outage.active:
@@ -689,5 +699,6 @@ class Watcher:
         except queue.Empty:
             return []
         # Let a burst of changes settle, then take everything at once.
+        self._settling = True                # until the round has begun
         self.syncer.cancelled.wait(self.config.debounce)
         return items + self._take_all()

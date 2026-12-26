@@ -30,12 +30,16 @@ LOOKS = {
 
 
 def look(status: Status) -> tuple[str, str]:
+    if status.phase is Phase.IDLE and status.pending:
+        return LOOKS[Phase.SCANNING]
     if status.phase is Phase.IDLE and status.errors:
         return "warning", ORANGE
     return LOOKS[status.phase]
 
 
 def severity(status: Status) -> int:
+    if status.phase is Phase.IDLE and status.pending:
+        return list(LOOKS).index(Phase.SCANNING)
     phase = Phase.FULL if status.phase is Phase.IDLE and status.errors else status.phase
     return list(LOOKS).index(phase)
 

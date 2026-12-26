@@ -100,6 +100,35 @@ def test_every_phase_has_a_text_and_an_icon():
     assert "certificate" in texts.details(Status(Phase.ERROR, "bad certificate"), None)
 
 
+def test_not_up_to_date_when_something_has_changed():
+    status = Status(Phase.IDLE, errors=1, pending=True)
+    assert texts.title(status) == "Looking for changes"
+    assert "will be synced" in texts.details(status, None)
+    assert icons.look(status) == icons.look(Status(Phase.SCANNING))
+    assert icons.severity(status) > icons.severity(Status(Phase.IDLE))
+
+
+def test_changes_during_a_round_are_shown(app):
+    pytest.importorskip("watchdog")
+    a = app(files=2, start=False)
+    folder, remote = a.folders[0], a.remote
+    config = Config.load(folder.root)
+    config.debounce = 1.5
+    config.save(folder.root)
+    remote.hang = True
+    folder.start()
+    assert wait_for(lambda: remote.hanging)
+    (folder.root / "later.txt").write_text("x")
+    time.sleep(0.2)
+    remote.hang = False
+    remote.finish.set()
+    assert wait_for(lambda: folder.status.phase is Phase.IDLE)
+    assert folder.status.pending and "later.txt" not in remote.files
+    assert a.window.cards[0].title.text() == "Looking for changes"
+    assert wait_for(lambda: folder.status.phase is Phase.IDLE and not folder.status.pending)
+    assert "later.txt" in remote.files and a.window.cards[0].title.text() == "Up to date"
+
+
 def test_texts_with_numbers():
     p = ProgressInfo("upload", 3, 45_000_000_000, 10, 500_000_000_000, 26e6, 17_500, 2, 31)
     assert texts.details(Status(Phase.SYNCING), p) == (

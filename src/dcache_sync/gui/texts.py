@@ -38,6 +38,8 @@ def title(status: Status, finishing: bool = False) -> str:
     """What is going on, in a few words."""
     if finishing:
         return tr("Finishing the current files")
+    if status.phase is Phase.IDLE and status.pending:
+        return tr("Looking for changes")
     if status.phase is Phase.IDLE and status.errors:
         return tr("%n file(s) could not be synced", status.errors)
     return {
@@ -64,6 +66,8 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
         return progress_text(progress) if progress is not None else ""
     if phase is Phase.IDLE:
         parts = []
+        if status.pending:
+            parts.append(tr("Something has changed; it will be synced now."))
         if status.errors:
             parts.append(tr("Trying again later. The reason is in the Activity tab."))
         if status.skipped:

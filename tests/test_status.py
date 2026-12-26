@@ -3,6 +3,7 @@ question about many deletions."""
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from dcache_sync.progress import Progress
 from dcache_sync.remote import AdaRemote
 from dcache_sync.status import Phase
 from dcache_sync.sync import Syncer
-from dcache_sync.watch import Watcher
+from dcache_sync.watch import LocalEvents, Watcher
 
 from fake_remote import FakeRemote
 
@@ -355,6 +356,44 @@ def test_connection_after_aborting():
         remote.webdav()                      # no new connection
     remote.allow_transfers()
     assert closed and remote._webdav is None  # the next transfer makes a new one
+
+
+def test_changes_during_a_round_are_pending(watching):
+    """Copying a large tree takes longer than looking for changes."""
+    pytest.importorskip("watchdog")
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=2, debounce=0.5)
+    pending = []
+    w.watcher.on_status = lambda s: pending.append((s.phase, w.watcher.pending))
+    w.start()
+    assert wait_for(lambda: remote.hanging)
+    for i in range(2, 5):
+        w.path(i).write_text("copied later")
+    time.sleep(0.2)
+    remote.hang = False
+    remote.finish.set()
+    assert w.reaches(Phase.IDLE)
+    assert (Phase.IDLE, True) in pending and "4.txt" not in remote.files
+    assert wait_for(lambda: len(remote.files) == 5)           # the next round
+    assert wait_for(lambda: w.phase is Phase.IDLE and not w.watcher.pending)
+
+
+def test_reading_files_is_not_a_change(tmp_path):
+    pytest.importorskip("watchdog")
+    (tmp_path / "f").write_text("x")
+    changes = queue.Queue()
+    events = LocalEvents(tmp_path, changes)
+    events.start()
+    try:
+        time.sleep(0.2)
+        (tmp_path / "f").read_text()
+        time.sleep(0.3)
+        assert changes.empty()
+        (tmp_path / "f").write_text("y")
+        assert wait_for(lambda: not changes.empty())
+    finally:
+        events.stop()
 
 
 # ---- finishing the running transfers first ----
