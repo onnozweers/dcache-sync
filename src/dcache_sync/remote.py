@@ -536,10 +536,11 @@ class AdaRemote(Remote):
         auth.validate()
 
     def login_changed(self) -> bool:
+        from dcache_sync.agent import AgentToken
         from dcache_sync.macaroon import TokenFile
 
         auth = self.client.auth
-        return isinstance(auth, TokenFile) and auth.changed()
+        return isinstance(auth, (TokenFile, AgentToken)) and auth.changed()
 
     def abort_transfers(self) -> None:
         # Without the lock: webdav() may hold it while it waits for dCache.

@@ -100,14 +100,15 @@ stores only *how* to authenticate, never the token (except a macaroon that you
 paste in the window). For `watch`, oidc-agent is the best choice: its
 tokens are renewed.
 
-For oidc-agent, load the account first, and again after every restart of the
-computer:
+If you log in with an oidc-agent account, dcache-sync starts oidc-agent if it
+isn't running. (With another way to log in, it doesn't.) If the account is not
+loaded, for instance after a restart of the computer, oidc-agent asks for its password
+(this needs the package `oidc-agent-desktop`). It asks once; if you cancel that,
+click "Log in…" in the window when you are ready, or load the account in a
+terminal:
 
     eval $(oidc-agent-service use)
     oidc-add myaccount
-
-dcache-sync finds an agent that was started like this by itself, also when it is
-started from the menu, where `$OIDC_SOCK` is not set.
 
 If you don't have an account, a data manager who has one can give you a macaroon
 for a folder that exists already:
@@ -353,7 +354,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 319 tests, no network
+.venv/bin/pytest           # 333 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

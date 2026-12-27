@@ -26,6 +26,9 @@ from dcache_sync.status import MassDelete, Phase
 #: Finish the current files without asking if it takes at most this many seconds.
 DONT_ASK = 5
 
+#: Milliseconds before "Log in…" can be clicked again.
+LOGIN_PAUSE = 15_000
+
 
 class FolderCard(QFrame):
     """One folder in the Status tab."""
@@ -75,6 +78,8 @@ class FolderCard(QFrame):
         self.show_button.clicked.connect(self._show_files)
         self.macaroon_button = QPushButton(tr("New macaroon…"))
         self.macaroon_button.clicked.connect(self._new_macaroon)
+        self.login_button = QPushButton(tr("Log in…"))
+        self.login_button.clicked.connect(self._log_in)
         self.paste_dialog: Optional[PasteDialog] = None
         # Only when many files would be deleted.
         self.restore_button = QPushButton(tr("Restore them"))
@@ -109,6 +114,7 @@ class FolderCard(QFrame):
         buttons.addWidget(self.pause_button)
         buttons.addWidget(self.stop_button)
         buttons.addWidget(self.macaroon_button)
+        buttons.addWidget(self.login_button)
         buttons.addWidget(self.show_button)
         buttons.addWidget(self.restore_button)
         buttons.addWidget(self.delete_button)
@@ -135,6 +141,13 @@ class FolderCard(QFrame):
         dialog.finished.connect(dialog.deleteLater)
         dialog.finished.connect(lambda _: self._forget("paste_dialog", dialog))
         dialog.open()
+
+    def _log_in(self) -> None:
+        # It takes some seconds before the agent asks for the password.
+        self.login_button.setEnabled(False)
+        QTimer.singleShot(LOGIN_PAUSE, self.login_button,
+                          lambda: self.login_button.setEnabled(True))
+        self.folder.log_in()
 
     # ---- many deletions ----
 
@@ -198,6 +211,8 @@ class FolderCard(QFrame):
         self.macaroon.setVisible(found is not None)
         self.macaroon_button.setVisible(
             found is not None and (urgent or status.phase is Phase.AUTH))
+        self.login_button.setVisible(
+            status.phase is Phase.AUTH and folder.tokenclient is not None)
         if found is not None:
             self.macaroon.setText(texts.macaroon(found, urgent, time.time()))
         # Not when the total isn't known: Qt's bar for that looks like 100%.

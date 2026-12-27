@@ -47,6 +47,9 @@ class LoginFields(QWidget):
                           ("", tr("As configured for ADA"))):
             self.method.addItem(text, key)
         self.value = QLineEdit()
+        #: What was filled in for each method, to show it when switching back.
+        self._values: dict[str, str] = {}
+        self._shown = self.key
         self.value_label = QLabel()
         self.browse = QPushButton(tr("Browse…"))
         self.browse.clicked.connect(self._browse)
@@ -87,6 +90,10 @@ class LoginFields(QWidget):
 
     def _on_method(self) -> None:
         key = self.key
+        if key != self._shown:
+            self._values[self._shown] = self.value.text()
+            self._shown = key
+            self.value.setText(self._values.get(key, ""))
         self.value_label.setText({"tokenclient": tr("Account"), "": ""}.get(key, tr("File")))
         self.value.setPlaceholderText({"netrc": "~/.netrc",
                                        "tokenfile": tr("required"),
@@ -138,6 +145,7 @@ class LoginFields(QWidget):
         self.api.setText(config.api or "")
         key = next((m for m in METHODS if getattr(config, m) is not None), "")
         self.method.setCurrentIndex(self.method.findData(key))
+        self._values.clear()
         self.value.setText(getattr(config, key) if key else "")
 
     def fill(self, config: Config) -> None:

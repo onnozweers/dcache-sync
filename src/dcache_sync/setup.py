@@ -15,11 +15,18 @@ class SetupError(Exception):
     """The folders can't be connected; the message is for the user."""
 
 
+def _log_in(config: Config, connect: Callable[[Config], Remote]) -> Remote:
+    from dcache_sync.agent import ask_again
+
+    ask_again(config.tokenclient)            # the user is waiting for it
+    return connect(config)
+
+
 def check_connection(config: Config, connect: Callable[[Config], Remote],
                      create: bool = False) -> tuple[str, bool]:
     """Log in, and look at the dCache folder. Returns the user name (may be
     empty) and whether the folder exists (now)."""
-    remote = connect(config)                 # fails early on a bad URL or login
+    remote = _log_in(config, connect)        # fails early on a bad URL or login
     try:
         remote.check_auth()
         entry = remote.stat("")
@@ -56,7 +63,7 @@ def _whole_dcache(config: Config) -> Config:
 
 def browse(config: Config, connect: Callable[[Config], Remote], path: str) -> list[str]:
     """The names of the folders in a dCache folder."""
-    remote = connect(_whole_dcache(config))
+    remote = _log_in(_whole_dcache(config), connect)
     try:
         return _folders(remote, path)
     finally:
@@ -68,7 +75,7 @@ def start_browsing(config: Config, connect: Callable[[Config], Remote],
     """Where to start: in ``path``, or else in the user's home directory. If
     that isn't there, or we may not look in it, in the nearest folder above it.
     Returns that folder, the names of the folders in it, and the home directory."""
-    remote = connect(_whole_dcache(config))
+    remote = _log_in(_whole_dcache(config), connect)
     try:
         home = remote.home()                 # also fails if the login is wrong
         path = "/" + (path or home).strip("/")

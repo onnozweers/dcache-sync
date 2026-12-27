@@ -57,6 +57,8 @@ class Folder(QObject):
         self.remote_trash: Optional[str] = None
         #: The file with the token, and the macaroon in it, if there is one.
         self.tokenfile: Optional[str] = None
+        #: The oidc-agent account.
+        self.tokenclient: Optional[str] = None
         self.macaroon: Optional[Macaroon] = None
         self._token_seen: Optional[tuple] = None
         self._new: deque[Activity] = deque()     # filled by other threads
@@ -233,6 +235,16 @@ class Folder(QObject):
         from dcache_sync import macaroon
 
         macaroon.save(self.tokenfile, token)
+        self._try_again()
+
+    def log_in(self) -> None:
+        """Try again with oidc-agent, which may ask for the password now."""
+        from dcache_sync import agent
+
+        agent.ask_again(self.tokenclient)
+        self._try_again()
+
+    def _try_again(self) -> None:
         if not self.running and not self._paused:        # it couldn't start
             self._retry.stop()
             self.start()
@@ -286,7 +298,7 @@ class Folder(QObject):
         try:
             config = Config.load(self.root)
             self.remote_root, self.remote_trash = config.remote_root, config.remote_trash
-            self.tokenfile = config.tokenfile
+            self.tokenfile, self.tokenclient = config.tokenfile, config.tokenclient
             with FolderLock(self.root):
                 syncer = self._make_syncer(self.root)
                 try:
