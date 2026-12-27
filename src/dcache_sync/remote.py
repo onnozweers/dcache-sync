@@ -185,9 +185,14 @@ class Remote(ABC):
         for p in snap.entries:
             tree[parent_of(p)].add(p)
         while todo:
-            batch, todo = todo, []
+            # First the folders above others: those say which ones there are.
+            batch, todo = sorted(todo, key=lambda d: d.count("/") + bool(d)), []
             listed.update(batch)
             for d, result in zip(batch, parallel_map(self._try_list, batch, self.concurrency)):
+                if d and d not in snap.entries:
+                    # Gone, or its parent is still to be listed; then that adds it.
+                    listed.discard(d)
+                    continue
                 todo += self._update(snap, tree, d, result, recursive)
             todo = [d for d in dict.fromkeys(todo) if d not in listed]
         return listed
@@ -211,9 +216,6 @@ class Remote(ABC):
     ) -> list[str]:
         """Put one listing in the snapshot. Returns the directories to list next."""
         snap.failed.discard(d)
-        if d and d not in snap.entries:
-            # Its parent, listed at the same time, says it's gone.
-            return []
         if isinstance(result, RemoteNotFound):
             # The directory itself is gone: drop it and its subtree.
             self._forget(snap, tree, d)

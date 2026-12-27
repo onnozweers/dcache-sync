@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 import time
@@ -225,3 +226,50 @@ def test_dcache_goes_away_while_deleting(tmp_path):
     syncer.round(allow_mass_delete=True)
     assert not remote.files and remote.dirs == {""}
     assert not syncer.round().plan.work
+
+
+# ---- our view of dCache ----
+
+def tree(tmp_path, remote):
+    root, old = tmp_path / "tree", time.time() - 100
+    for i in range(12):
+        path = root / f"t/a{i % 4}/b{i}/f.txt"
+        path.parent.mkdir(parents=True)
+        path.write_text(str(i))
+        os.utime(path, (old, old))
+    return root, Syncer(root, Config(remote_root="/x"), remote)
+
+
+@pytest.mark.parametrize("order", [sorted, lambda dirs: sorted(dirs, reverse=True)])
+def test_new_folders_are_known_after_the_round(tmp_path, monkeypatch, order):
+    """In any order: otherwise files there seem to be deleted in dCache, and
+    the next round deletes them here."""
+    remote = FakeRemote()
+    refresh = remote.refresh
+    monkeypatch.setattr(remote, "refresh", lambda snap, dirs, **k: refresh(snap, order(dirs), **k))
+    root, syncer = tree(tmp_path, remote)
+    syncer.round()
+    assert set(syncer.remote_snap.entries) == set(remote.scan().entries)
+    assert not syncer.round(full_remote_scan=False).plan.work
+    assert len(list(root.glob("t/*/*/f.txt"))) == 12
+
+
+def test_listing_part_of_new_folders():
+    remote = FakeRemote()
+    snap = remote.scan()
+    remote.write("a/b/c/f.txt", b"x")
+    remote.refresh(snap, ["a/b/c", "a/b", ""])              # not "a"
+    assert set(snap.entries) == set(remote.scan().entries)
+
+
+def test_ask_dcache_before_deleting_a_local_file(tmp_path):
+    remote = FakeRemote()
+    root, syncer = tree(tmp_path, remote)
+    syncer.round()
+    for path in ("t/a0/b0/f.txt", "t/a1/b1/f.txt"):
+        del syncer.remote_snap.entries[path]                # we think that they are gone
+    remote.delete("t/a1/b1/f.txt")                          # and this one is
+    syncer.round(full_remote_scan=False)
+    assert (root / "t/a0/b0/f.txt").exists() and not (root / "t/a1/b1/f.txt").exists()
+    assert not syncer.round().report.errors
+    assert (root / "t/a0/b0/f.txt").exists()

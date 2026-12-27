@@ -480,6 +480,9 @@ class Executor:
 
     def _delete_local(self, a: Action, report: Report) -> None:
         self._check_local(a.local)
+        # Ask dCache itself: our view of it may be incomplete.
+        if self.remote.stat(a.path) is not None:
+            raise Changed(f"'{a.path}' is still in dCache")
         self.local.to_trash(a.path)
         self.state.drop(a.path)
 
