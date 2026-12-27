@@ -97,8 +97,17 @@ it, closing the window quits the program.
 You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
 `--netrc`, or as in ADA's own configuration when none is given. dcache-sync
 stores only *how* to authenticate, never the token (except a macaroon that you
-paste in the window). For `watch`, oidc-agent is the best choice: ADA gets a
-fresh token for every request.
+paste in the window). For `watch`, oidc-agent is the best choice: its
+tokens are renewed.
+
+For oidc-agent, load the account first, and again after every restart of the
+computer:
+
+    eval $(oidc-agent-service use)
+    oidc-add myaccount
+
+dcache-sync finds an agent that was started like this by itself, also when it is
+started from the menu, where `$OIDC_SOCK` is not set.
 
 If you don't have an account, a data manager who has one can give you a macaroon
 for a folder that exists already:
@@ -279,6 +288,8 @@ login:
   and replacing the macaroon while it runs. An upload that was busy when the
   macaroon expired was completed. dCache still accepts a macaroon for some time
   (at least 20 s) after it expired; dcache-sync stops a minute before.
+* `watch` with an oidc-agent account (4.2.6, DTEAM token): syncing both ways and
+  events, also after nothing had happened until the token was expired.
 
 On a production dCache, December 2026: about 500 GB, mostly files of about
 1 GB, at 26 MB/s. That was probably the limit of the network connection: 2
@@ -294,8 +305,7 @@ Still to check:
 
 1. Trees with many more than 2000 folders or 1000 files.
 2. A laptop that sleeps during a transfer, or while files change in dCache.
-3. Logging in with oidc-agent.
-4. Changing a file locally while its dCache copy is only on tape. (A file
+3. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
    with the in-memory stand-in.)
 
@@ -343,7 +353,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 305 tests, no network
+.venv/bin/pytest           # 319 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

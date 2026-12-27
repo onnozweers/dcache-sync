@@ -521,8 +521,8 @@ class AdaRemote(Remote):
 
     def check_auth(self) -> None:
         # Ada raises AdaTokenExpiredError when a token expires within 60 s,
-        # with a message that says how to get a new one. An oidc-agent
-        # account gets a fresh token for every request instead.
+        # with a message that says how to get a new one. For an oidc-agent
+        # account, validate() gets a fresh token first (see AgentToken).
         from dcache_sync import macaroon
 
         auth = self.client.auth

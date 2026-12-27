@@ -39,13 +39,17 @@ def find_root(start: str) -> Path:
 
 def connect(config: Config):
     from ada import AdaClient
-    from ada.auth import TokenFileAuth
+    from ada.auth import TokenFileAuth, TokenOidcAgentAuth
     from ada.exceptions import AdaTokenExpiredError
 
+    from dcache_sync.agent import AgentToken, find_agent
     from dcache_sync.limiter import Limits
     from dcache_sync.macaroon import TokenFile
     from dcache_sync.remote import AdaRemote
 
+    find_agent()
+    if config.tokenclient:
+        AgentToken(config.tokenclient)       # renews the token if needed; clearer messages
     try:
         client = AdaClient(**config.ada_kwargs())
     except AdaTokenExpiredError:
@@ -54,6 +58,8 @@ def connect(config: Config):
         raise
     if isinstance(client.auth, TokenFileAuth):
         client.auth = client._api.auth = TokenFile(client.auth.tokenfile)
+    elif isinstance(client.auth, TokenOidcAgentAuth):
+        client.auth = client._api.auth = AgentToken(client.auth.client)
     return AdaRemote(client, config.remote_root, door=config.webdav_door,
                      trash=config.remote_trash, concurrency=config.api_concurrency,
                      stall_timeout=config.stall_timeout,
