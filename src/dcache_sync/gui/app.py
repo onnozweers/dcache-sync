@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from dcache_sync import __version__
 from dcache_sync.limiter import Limits
+from dcache_sync.version import ShowVersion, details
 
 logger = logging.getLogger("dcache_sync.gui")
 
@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--remove-from-menu", action="store_true",
                         help="undo that, also don't start at login any more, and stop")
     parser.add_argument("--debug", action="store_true", help="log more")
-    parser.add_argument("--version", action="version", version=f"dcache-sync {__version__}")
+    parser.add_argument("--version", action=ShowVersion)
     return parser
 
 
@@ -120,6 +120,8 @@ class App:
         self._force.timeout.connect(self.qt.quit)
 
     def run(self) -> int:
+        from PySide6.QtCore import qVersion
+
         if self._other_instance():
             print("dcache-sync-gui is already running; showing its window"
                   + (f" and adding '{self.root}'." if self.root else "."))
@@ -127,6 +129,7 @@ class App:
         self.build()
         self._log_to_file()
         logging.getLogger().addHandler(self.store)
+        logger.info("Started the window with %s, Qt %s.", details(), qVersion())
         for number in (signal.SIGINT, signal.SIGTERM):
             signal.signal(number, lambda *_: self.stop_now())
         # Python only handles signals when it's running.
@@ -142,7 +145,9 @@ class App:
         if not self.background:
             self.window.bring_up()
         self._wait_for_tray()
-        return self.qt.exec()
+        code = self.qt.exec()
+        logger.info("Stopped.")
+        return code
 
     def _repair_menu(self) -> None:
         from dcache_sync.gui import desktop

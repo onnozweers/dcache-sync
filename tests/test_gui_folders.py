@@ -19,6 +19,7 @@ from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from dcache_sync import setup  # noqa: E402
+from dcache_sync import __version__  # noqa: E402
 from dcache_sync.config import Config  # noqa: E402
 from dcache_sync.context import current_folder, inherit, set_folder  # noqa: E402
 from dcache_sync.gui import log as log_module  # noqa: E402
@@ -533,3 +534,7 @@ def test_second_start_adds_the_folder(tmp_path):
         first.terminate()
         first.wait(10)
     assert str(root) in config.read_text()
+
+
+def test_the_version_is_in_the_settings(many):
+    assert __version__ in many(start=False).window.settings.program.version.text()

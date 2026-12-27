@@ -15,11 +15,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from dcache_sync import __version__, setup
+from dcache_sync import setup
 from dcache_sync.config import Config
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.planner import Plan
+from dcache_sync.version import ShowVersion, details
+
+logger = logging.getLogger("dcache_sync")
 
 
 SAVED = "What was finished is saved; run it again to continue."
@@ -187,7 +190,7 @@ def cmd_watch(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dcache-sync", description="Two-way sync between a local folder and dCache.")
-    parser.add_argument("--version", action="version", version=f"dcache-sync {__version__}")
+    parser.add_argument("--version", action=ShowVersion)
     parser.add_argument("-v", "--verbose", action="store_true", help="show each step")
     parser.add_argument("--debug", action="store_true", help="also show HTTP requests")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -230,6 +233,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.getLogger("dcache_sync.progress").setLevel(logging.INFO)  # also without -v
     if not args.debug:
         logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.command in ("sync", "watch"):
+        logger.info("Started '%s' with %s.", args.command, details())
     try:
         return args.func(args)
     except FileNotFoundError as exc:

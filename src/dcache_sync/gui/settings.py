@@ -17,6 +17,7 @@ from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.login import LoginFields, error_text
 from dcache_sync.gui.texts import tr
 from dcache_sync.limiter import SLOWEST
+from dcache_sync.version import version
 
 #: Our own files; syncing those would go wrong.
 ALWAYS_IGNORED = [p for p in DEFAULT_IGNORE if "dcache-sync" in p]
@@ -224,7 +225,9 @@ class ProgramSettings(QWidget):
         speed.addStretch()
         layout = QVBoxLayout(self)
         layout.addLayout(speed)
-        for widget in (self.login, self.menu, self.error):
+        self.version = QLabel(tr("Version {version}", version=version()))
+        self.version.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        for widget in (self.login, self.menu, self.error, self.version):
             layout.addWidget(widget)
         # clicked: only by the user, not by load().
         self.login.clicked.connect(lambda on: self._change(desktop.set_starts_at_login, on))

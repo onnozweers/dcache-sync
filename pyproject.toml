@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dcache-sync"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Two-way sync between a local folder and a dCache folder, built on ADA"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -19,6 +19,9 @@ oidc-agent = ["dcache-pyclient[oidc-agent]"]
 [project.scripts]
 dcache-sync = "dcache_sync.cli:main"
 dcache-sync-gui = "dcache_sync.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "dcache_sync.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
