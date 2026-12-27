@@ -94,11 +94,10 @@ window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
 tray icon needs an extension like AppIndicator (Ubuntu has it already); without
 it, closing the window quits the program.
 
-Authentication is whatever ADA supports (`--tokenfile`, `--tokenclient`
-for oidc-agent, `--netrc`, `--proxy`), or ADA's own configuration when
-none is given. dcache-sync stores only *how* to authenticate, never the
-token. For `watch`, oidc-agent is the best choice: ADA gets a fresh
-token for every request.
+You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
+`--netrc`, or as in ADA's own configuration when none is given. dcache-sync
+stores only *how* to authenticate, never the token. For `watch`, oidc-agent is
+the best choice: ADA gets a fresh token for every request.
 
 If you don't have an account, a data manager who has one can give you a macaroon
 for a folder that exists already:

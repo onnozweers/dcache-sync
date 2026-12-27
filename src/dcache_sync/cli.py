@@ -77,7 +77,7 @@ def cmd_init(args) -> int:
     remote_root = "/" + args.remote.strip("/")
     config = Config(
         remote_root=remote_root, api=args.api, tokenfile=args.tokenfile,
-        tokenclient=args.tokenclient, netrc=args.netrc, proxy=args.proxy,
+        tokenclient=args.tokenclient, netrc=args.netrc,
         webdav_door=args.door, use_events=not args.no_events,
     )
     try:
@@ -194,7 +194,6 @@ def build_parser() -> argparse.ArgumentParser:
     auth.add_argument("--tokenfile", help="file with a macaroon or OIDC token")
     auth.add_argument("--tokenclient", help="oidc-agent account (recommended: tokens are renewed)")
     auth.add_argument("--netrc", nargs="?", const="", help="netrc file (default ~/.netrc)")
-    auth.add_argument("--proxy", nargs="?", const="", help="X.509 proxy file")
     p.add_argument("--door", help="WebDAV door URL (default: found automatically)")
     p.add_argument("--create", action="store_true", help="create the dCache folder if needed")
     p.add_argument("--no-events", action="store_true", help="poll instead of using dCache events")

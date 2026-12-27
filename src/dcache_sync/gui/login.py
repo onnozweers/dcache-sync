@@ -17,9 +17,9 @@ from dcache_sync.gui.jobs import Job
 from dcache_sync.gui.texts import tr
 
 #: Fields of Config; at most one is set.
-METHODS = ("netrc", "tokenfile", "tokenclient", "proxy")
+METHODS = ("netrc", "tokenfile", "tokenclient")
 #: For these, empty means the usual place.
-HAS_DEFAULT = ("netrc", "proxy")
+HAS_DEFAULT = ("netrc",)
 
 
 def error_text(exc: Exception) -> str:
@@ -41,7 +41,6 @@ class LoginFields(QWidget):
         for key, text in (("netrc", tr("User name and password in a netrc file")),
                           ("tokenfile", tr("Token in a file")),
                           ("tokenclient", tr("oidc-agent account")),
-                          ("proxy", tr("X.509 proxy certificate")),
                           ("", tr("As configured for ADA"))):
             self.method.addItem(text, key)
         self.value = QLineEdit()
@@ -80,7 +79,7 @@ class LoginFields(QWidget):
     def _on_method(self) -> None:
         key = self.key
         self.value_label.setText({"tokenclient": tr("Account"), "": ""}.get(key, tr("File")))
-        self.value.setPlaceholderText({"netrc": "~/.netrc", "proxy": tr("the usual place"),
+        self.value.setPlaceholderText({"netrc": "~/.netrc",
                                        "tokenfile": tr("required"),
                                        "tokenclient": tr("required")}.get(key, ""))
         self.value.setEnabled(bool(key))

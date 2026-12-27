@@ -1,7 +1,7 @@
 """Per-folder configuration, kept in ``<local root>/.dcache-sync/config.json``.
 
 Credentials themselves are never stored here, only *how* to get them
-(a token file, an oidc-agent account, a netrc file or a proxy), which is
+(a token file, an oidc-agent account or a netrc file), which is
 passed on to :class:`ada.AdaClient`.
 """
 
@@ -41,7 +41,6 @@ class Config:
     tokenfile: Optional[str] = None
     tokenclient: Optional[str] = None
     netrc: Optional[str] = None
-    proxy: Optional[str] = None
     #: WebDAV door URL. None: let Ada find one.
     webdav_door: Optional[str] = None
 
@@ -121,7 +120,7 @@ class Config:
     def ada_kwargs(self) -> dict:
         """Keyword arguments for :class:`ada.AdaClient`."""
         kwargs = {}
-        for key in ("api", "tokenfile", "tokenclient", "netrc", "proxy"):
+        for key in ("api", "tokenfile", "tokenclient", "netrc"):
             value = getattr(self, key)
             if value is not None:
                 kwargs[key] = value
