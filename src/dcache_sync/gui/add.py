@@ -44,6 +44,8 @@ class AddDialog(QDialog):
         #: The folder that is being looked at, and whether we just set it up.
         self._root: Optional[Path] = None
         self._made = self._new_folder = False
+        #: The token file of the folder that was added.
+        self._used: Optional[str] = None
         self._stopped = threading.Event()
         self.setWindowTitle(tr("Add a folder"))
         self.resize(640, 420)
@@ -97,6 +99,7 @@ class AddDialog(QDialog):
         self._timer = QTimer(self, interval=1000)
         self._timer.timeout.connect(self._show_progress)
         self.local.textChanged.connect(self._on_local)
+        self.login.changed.connect(self._on_login)
         self._on_local()
         if existing:                         # probably the same dCache
             try:
@@ -199,14 +202,23 @@ class AddDialog(QDialog):
         self.browse_remote.setEnabled(config is None)
         self.create.setEnabled(config is None)
 
+    def _on_login(self) -> None:
+        """A macaroon is for one folder, so that is probably the one to sync."""
+        if self.remote.isEnabled() and not self.remote.text().strip():
+            found = self.login.macaroon
+            if found is not None and (found.path != "/" or found.root != "/"):
+                self.remote.setText(found.path)
+
     def _config(self) -> Config:
         config = self._known()
         if config is None:
-            remote = "/" + self.remote.text().strip().strip("/")
-            if remote == "/":
+            text = self.remote.text().strip()
+            config = Config(remote_root="/" + text.strip("/"))
+            self.login.fill(config)
+            if config.remote_root == "/" and not (text and setup.whole_dcache_allowed(config)):
                 raise SetupError(tr("Fill in the folder in dCache."))
-            config = Config(remote_root=remote)
-        self.login.fill(config)
+        else:
+            self.login.fill(config)
         return config
 
     def _next(self) -> None:
@@ -282,10 +294,18 @@ class AddDialog(QDialog):
 
     def _start(self) -> None:
         root, self._root = self._root, None
+        self._used = self._tokenfile(root)
         self.added.emit(root)
         self.accept()
 
     # ---- stopping ----
+
+    @staticmethod
+    def _tokenfile(root: Optional[Path]) -> Optional[str]:
+        try:
+            return Config.load(root).tokenfile if root is not None else None
+        except Exception:
+            return None
 
     def _clean_up(self) -> None:
         """Nothing was synced: leave the folder as it was."""
@@ -296,6 +316,8 @@ class AddDialog(QDialog):
     def done(self, result: int) -> None:
         self._timer.stop()
         self.login.forget()
+        # Settings that we just made are removed again, by _clean_up().
+        self.login.drop_pasted(self._used or self._tokenfile(None if self._made else self._root))
         if self._job is not None:
             self._job.forget()
             self._stopped.set()

@@ -173,7 +173,7 @@ def test_ada():
         calls.append((endpoint, params))
         return {"fileType": "DIR", "children": [{"fileName": "d", "fileType": "DIR"},
                                                 {"fileName": "f", "fileType": "REGULAR"}]}
-    client = SimpleNamespace(_api=SimpleNamespace(get=get),
+    client = SimpleNamespace(_api=SimpleNamespace(get=get), auth=None,
                              whoami=lambda: SimpleNamespace(home="/users/alice"))
     remote = AdaRemote(client, "/")
     assert remote.folders("") == ["d"] and remote.folders("a/b") == ["d"]

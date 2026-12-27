@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -17,6 +18,7 @@ from dcache_sync.gui.deletes import DeletesDialog, confirm
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.icons import status_icon
 from dcache_sync.gui.log import LogTab
+from dcache_sync.gui.paste import PasteDialog
 from dcache_sync.gui.settings import SettingsTab
 from dcache_sync.gui.texts import tr
 from dcache_sync.status import MassDelete, Phase
@@ -49,7 +51,9 @@ class FolderCard(QFrame):
         self.remote = QLabel()
         self.title = QLabel()
         self.details = QLabel()
-        for label in (self.name, self.remote, self.title, self.details):
+        #: Until when the macaroon is valid, if there is one.
+        self.macaroon = QLabel()
+        for label in (self.name, self.remote, self.title, self.details, self.macaroon):
             # An error message or a file name is not markup.
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -69,6 +73,9 @@ class FolderCard(QFrame):
         self.stop_button.clicked.connect(folder.stop_now)
         self.show_button = QPushButton(tr("Show files"))
         self.show_button.clicked.connect(self._show_files)
+        self.macaroon_button = QPushButton(tr("New macaroon…"))
+        self.macaroon_button.clicked.connect(self._new_macaroon)
+        self.paste_dialog: Optional[PasteDialog] = None
         # Only when many files would be deleted.
         self.restore_button = QPushButton(tr("Restore them"))
         self.restore_button.clicked.connect(self._restore)
@@ -96,10 +103,12 @@ class FolderCard(QFrame):
         text.addWidget(self.title)
         text.addWidget(self.bar)
         text.addWidget(self.details)
+        text.addWidget(self.macaroon)
         buttons = QHBoxLayout()
         buttons.addWidget(self.open_button)
         buttons.addWidget(self.pause_button)
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.macaroon_button)
         buttons.addWidget(self.show_button)
         buttons.addWidget(self.restore_button)
         buttons.addWidget(self.delete_button)
@@ -117,6 +126,15 @@ class FolderCard(QFrame):
     def mousePressEvent(self, event) -> None:
         self.clicked.emit()
         super().mousePressEvent(event)
+
+    def _new_macaroon(self) -> None:
+        folder = self.folder
+        folders = [f for f in (folder.remote_root, folder.remote_trash) if f]
+        dialog = self.paste_dialog = PasteDialog(self.window(), folder.use_macaroon,
+                                                 tuple(folders))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.finished.connect(lambda _: self._forget("paste_dialog", dialog))
+        dialog.open()
 
     # ---- many deletions ----
 
@@ -172,9 +190,16 @@ class FolderCard(QFrame):
         self.name.setText(str(folder.root))
         self.remote.setText(tr("dCache: {path}", path=folder.remote_root))
         self.title.setText(texts.title(status, finishing))
-        details = texts.details(status, progress, finishing)
+        # The line about the macaroon says it already.
+        details = "" if folder.macaroon_expired else texts.details(status, progress, finishing)
         self.details.setText(details)
         self.details.setVisible(bool(details))
+        found, urgent = folder.macaroon, folder.macaroon_warning > 0
+        self.macaroon.setVisible(found is not None)
+        self.macaroon_button.setVisible(
+            found is not None and (urgent or status.phase is Phase.AUTH))
+        if found is not None:
+            self.macaroon.setText(texts.macaroon(found, urgent, time.time()))
         # Not when the total isn't known: Qt's bar for that looks like 100%.
         known = (status.phase in (Phase.SCANNING, Phase.SYNCING)
                  and progress is not None and progress.fraction is not None)

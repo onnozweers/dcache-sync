@@ -10,20 +10,25 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from ada.auth import MIN_VALID_TIME, TokenFileAuth
-from ada.exceptions import AdaAuthError, AdaSecurityError
+from ada.exceptions import AdaAuthError, AdaSecurityError, AdaValidationError
 from ada.utils import check_file_permissions
 
 logger = logging.getLogger(__name__)
 
 #: What syncing needs. (READ_METADATA is always included in these.)
 NEEDED = ("DOWNLOAD", "UPLOAD", "DELETE", "MANAGE", "LIST")
+DAY = 24 * 3600
+#: A file with a token is not larger than this.
+MAX_FILE = 1_000_000
 
 
 class LoginProblem(AdaAuthError):
@@ -130,15 +135,88 @@ def check(token: str, *folders: str) -> None:
                            f"so it can't be used for '{folder}'.")
 
 
-def check_expiry(token: str, source: str) -> None:
+def check_expiry(token: str, source: str = "") -> None:
+    """``source`` is the file it's in, if any."""
     macaroon = parse(token)
     if macaroon is None or macaroon.expires is None:
         return
     left = macaroon.expires - time.time()
     if left <= MIN_VALID_TIME:
         verb = "expired" if left <= 0 else "expires"
-        raise LoginProblem(f"The macaroon in '{source}' {verb} on {macaroon.expiry_text}. "
-                           "Ask for a new one, and put it in that file.")
+        text = f"{verb} on {macaroon.expiry_text}. Ask for a new one"
+        raise LoginProblem(f"The macaroon in '{source}' {text}, and put it in that file."
+                           if source else f"This macaroon {text}.")
+
+
+def warning(expires: float, saved: float, now: float) -> int:
+    """How urgent it is to ask for a new macaroon: 0 (not), 1 or 2. ``saved`` is
+    since when we have it, because a macaroon doesn't say when it was made."""
+    left, lifetime = expires - now, expires - saved
+    if left <= DAY and lifetime > 2 * DAY:
+        return 2
+    return 1 if left <= min(7 * DAY, lifetime / 2) else 0
+
+
+# ---- files ----
+
+def signature(path: str) -> Optional[tuple]:
+    """Changes when the file changes. None if there is no file."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def load(path: str) -> Optional[Macaroon]:
+    """The macaroon in a file, or None if there is none."""
+    path = os.path.expanduser(path)
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > MAX_FILE:
+            return None
+        return parse(TokenFileAuth._read_token(path))
+    except (OSError, UnicodeDecodeError, AdaAuthError):
+        return None
+
+
+def find(text: str) -> str:
+    """The macaroon in a text that was pasted: the macaroon itself (perhaps
+    broken into lines), a token file, or a link with it."""
+    from ada.services.macaroon import read_macaroon_text
+
+    try:
+        found = [read_macaroon_text(text)[0], "".join(text.split())]
+    except AdaValidationError:
+        found = []
+    for token in found:
+        if parse(token) is not None:
+            return token
+    raise LoginProblem("This is not a macaroon. Maybe a part of it is missing.")
+
+
+def save(path: str, token: str) -> None:
+    """Put a macaroon in a file that only this user can read. In a file in
+    rclone's format, the other settings are kept."""
+    target = Path(os.path.realpath(os.path.expanduser(path)))
+    text = token + "\n"
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for i, line in enumerate(lines):
+        if line.strip().startswith("bearer_token") and "=" in line:
+            lines[i] = f"bearer_token = {token}"
+            text = "\n".join(lines) + "\n"
+            break
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".macaroon-")     # mode 600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 class TokenFile(TokenFileAuth):
@@ -150,20 +228,12 @@ class TokenFile(TokenFileAuth):
         self._folders: tuple[str, ...] = ()
         self._problem = ""
         # Before reading, so that a change in between is noticed.
-        self._seen = self._signature(os.path.expanduser(tokenfile))
+        self._seen = signature(os.path.expanduser(tokenfile))
         super().__init__(tokenfile)
-
-    @staticmethod
-    def _signature(path: str) -> Optional[tuple]:
-        try:
-            st = os.stat(path)
-        except OSError:
-            return None
-        return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
     def changed(self) -> bool:
         """Whether there is something new in the file, that wasn't used yet."""
-        return self._signature(self.tokenfile) not in (None, self._seen)
+        return signature(self.tokenfile) not in (None, self._seen)
 
     def require(self, *folders: str) -> None:
         """From now on, only accept macaroons to sync these dCache folders with."""
@@ -182,7 +252,7 @@ class TokenFile(TokenFileAuth):
 
     def _refresh(self) -> None:
         with self._lock:
-            seen = self._signature(self.tokenfile)
+            seen = signature(self.tokenfile)
             # Without a file, go on with the token we have: it may still work.
             if seen is not None and seen != self._seen:
                 self._read(seen)

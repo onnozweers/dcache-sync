@@ -30,6 +30,7 @@ class RemoteChooser(QDialog):
         """Starts in ``start``, or else in the home directory of the user."""
         super().__init__(parent)
         self._connect, self._config = connect, config
+        self._root_allowed = setup.whole_dcache_allowed(config)
         self._job: Optional[Job] = None
         self.path = self.home = self.chosen = ""
         self.new = False
@@ -112,10 +113,11 @@ class RemoteChooser(QDialog):
         self.up_button.setEnabled(ready and self.path != "/")
         self.home_button.setEnabled(ready and bool(self.home) and self.path != self.home)
         self.new_button.setEnabled(ready)
-        self.choose_button.setEnabled(ready and self.target != "/")
+        allowed = self.target != "/" or self._root_allowed
+        self.choose_button.setEnabled(ready and allowed)
         if ready:
             self.message.setText(tr("Folder to sync: {path}", path=self.target)
-                                 if self.target != "/" else "")
+                                 if allowed else "")
 
     def _new_folder(self) -> None:
         name, ok = QInputDialog.getText(

@@ -201,7 +201,7 @@ class App:
         self.window.settings.program.limits_changed.connect(self.set_limits)
         if self.has_tray:
             self.add_tray()
-        self.notifier = Notifier(self._notify)
+        self.notifier = Notifier(self._notify, self.settings)
         saved = self.settings.value("folders") or []
         for path in [saved] if isinstance(saved, str) else saved:
             self.add_folder(Path(path))

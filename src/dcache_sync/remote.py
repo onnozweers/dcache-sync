@@ -116,7 +116,8 @@ class Remote(ABC):
         return ""
 
     def home(self) -> str:
-        """The whole path of our home directory in dCache, if known."""
+        """The whole path of our home directory in dCache, if known. With a
+        macaroon: the folder that it's for."""
         return ""
 
     def folders(self, rel: str) -> list[str]:
@@ -505,7 +506,11 @@ class AdaRemote(Remote):
         return self.client.whoami().username or ""
 
     def home(self) -> str:
-        return self.client.whoami().home or ""
+        from dcache_sync.macaroon import parse
+
+        # The home directory of a macaroon is that of who made it.
+        macaroon = parse(getattr(self.client.auth, "token", None) or "")
+        return macaroon.path if macaroon else self.client.whoami().home or ""
 
     def folders(self, rel: str) -> list[str]:
         # Without checksums and locality, which take dCache more time.

@@ -83,6 +83,15 @@ def start_browsing(config: Config, connect: Callable[[Config], Remote],
         remote.close()
 
 
+def whole_dcache_allowed(config: Config) -> bool:
+    """Whether "/" may be synced: only if it's not really all of dCache, but the
+    folder of a macaroon that was made with ``--chroot``."""
+    from dcache_sync import macaroon
+
+    found = macaroon.load(config.tokenfile) if config.tokenfile else None
+    return found is not None and found.root != "/"
+
+
 def _forbidden(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) == 403
 

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QCoreApplication
 
 from dcache_sync.progress import format_size
 from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status
+
+if TYPE_CHECKING:
+    from dcache_sync.macaroon import Macaroon
 
 
 def tr(text: str, n: int = -1, **values: object) -> str:
@@ -49,7 +52,7 @@ def title(status: Status, finishing: bool = False) -> str:
         Phase.IDLE: tr("Up to date"),
         Phase.PAUSED: tr("Paused"),
         Phase.OFFLINE: tr("dCache can't be reached"),
-        Phase.AUTH: tr("dCache refuses the login"),
+        Phase.AUTH: tr("Can't log in to dCache"),
         Phase.FULL: tr("No space left"),
         Phase.CONFIRM: tr("Many files would be deleted"),
         Phase.ERROR: tr("Something is wrong"),
@@ -79,6 +82,18 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
     if phase is Phase.OFFLINE:
         return tr("Syncing goes on by itself when dCache is back.")
     return status.message
+
+
+def macaroon(found: Macaroon, urgent: bool, now: float) -> str:
+    """Until when we can log in."""
+    if found.expires is None:
+        return tr("Logged in with a macaroon.")
+    if found.expires <= now:
+        return tr("The macaroon expired on {date}. Ask for a new one.", date=found.expiry_text)
+    if urgent:
+        return tr("The macaroon is valid until {date}: {time} left. Ask for a new one.",
+                  date=found.expiry_text, time=duration(found.expires - now))
+    return tr("The macaroon is valid until {date}.", date=found.expiry_text)
 
 
 def many_deletes(q: MassDelete) -> str:

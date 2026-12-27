@@ -96,8 +96,9 @@ it, closing the window quits the program.
 
 You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
 `--netrc`, or as in ADA's own configuration when none is given. dcache-sync
-stores only *how* to authenticate, never the token. For `watch`, oidc-agent is
-the best choice: ADA gets a fresh token for every request.
+stores only *how* to authenticate, never the token (except a macaroon that you
+paste in the window). For `watch`, oidc-agent is the best choice: ADA gets a
+fresh token for every request.
 
 If you don't have an account, a data manager who has one can give you a macaroon
 for a folder that exists already:
@@ -115,11 +116,18 @@ for a folder that exists already:
   moves between networks needs a range that includes them all.
 * With `--chroot`, the folder is called `/` in dcache-sync.
 
-Send the file (`alice.conf`) through a private channel: anyone who has it can use it.
-Then use it with `--tokenfile alice.conf` (`chmod 600` it first). When it expires,
-syncing waits. Put a new macaroon in the same file, and syncing goes on within
-seconds; no restart is needed. dcache-sync refuses a macaroon that doesn't fit the
-folder, before using it.
+Send the file (`alice.conf`) through a private channel, because anyone who has it can
+use it, together with the address of the API. In the window, choose "Macaroon or other
+token in a file", and paste the macaroon or choose the file. Or use
+`--tokenfile alice.conf` (`chmod 600` it first).
+
+The Status tab shows until when the macaroon is valid. The window warns a week and a
+day before it expires (or halfway, if it is valid for less than two weeks), so that
+you can ask for a new one in time. When it has expired, syncing waits. Paste the new
+one in the Status tab, or put it in the same file, and syncing goes on within seconds;
+no restart is needed. dcache-sync refuses a macaroon that doesn't fit the folder,
+before using it. A pasted macaroon is kept in `~/.config/dcache-sync/macaroons`, in a
+file that only you can read.
 
 You can limit the speed of uploads and downloads. In the window (Settings tab),
 all folders share the limit, and a change works at once. The commands use
@@ -335,7 +343,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 283 tests, no network
+.venv/bin/pytest           # 305 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

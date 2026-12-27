@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import time
 from typing import Callable
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QSettings
 
 from dcache_sync.gui import texts
 from dcache_sync.gui.folder import Folder
@@ -20,9 +22,9 @@ class Notifier(QObject):
     """``show`` is called with a title, a text and whether it's about something
     in the Activity tab."""
 
-    def __init__(self, show: Callable[[str, str, bool], None]) -> None:
+    def __init__(self, show: Callable[[str, str, bool], None], settings: QSettings) -> None:
         super().__init__()
-        self._show = show
+        self._show, self._settings = show, settings
         self._told: dict[Folder, Phase] = {}
         self._conflicts: dict[Folder, list[Activity]] = {}
 
@@ -44,14 +46,33 @@ class Notifier(QObject):
         if folder in self._conflicts:
             self._conflicts[folder] += [a for a in new if a.kind == "conflict"]
 
+    def _warn_about_macaroon(self, folder: Folder) -> None:
+        """Twice at most for each macaroon, also if the program restarts."""
+        found, urgent = folder.macaroon, folder.macaroon_warning
+        if not urgent or found.expires <= time.time():
+            return
+        try:
+            told = json.loads(self._settings.value("macaroon_told") or "{}")
+            expires, level = told.get(str(folder.root), (0, 0))
+        except (TypeError, ValueError, AttributeError):
+            told, expires, level = {}, 0, 0
+        if expires == found.expires and level >= urgent:
+            return
+        told[str(folder.root)] = found.expires, urgent
+        self._settings.setValue("macaroon_told", json.dumps(told))
+        self._tell(folder, tr("You need a new macaroon soon"),
+                   texts.macaroon(found, True, time.time()), False)
+
     def _on_changed(self, folder: Folder) -> None:
+        self._warn_about_macaroon(folder)
         phase = folder.status.phase
         if phase in FINE:
             self._told.pop(folder, None)
         elif phase in TELL and self._told.get(folder) is not phase:
             self._told[folder] = phase
-            self._tell(folder, texts.title(folder.status),
-                       texts.details(folder.status, None), False)
+            text = (texts.macaroon(folder.macaroon, True, time.time())
+                    if folder.macaroon_expired else texts.details(folder.status, None))
+            self._tell(folder, texts.title(folder.status), text, False)
         conflicts = self._conflicts.get(folder)
         if conflicts and phase is not Phase.SYNCING:      # all of this round together
             if len(conflicts) == 1:

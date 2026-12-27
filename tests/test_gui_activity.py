@@ -229,7 +229,7 @@ def test_notification_of_a_problem_comes_once(told):
         folder._set_status(Status(Phase.AUTH, message))
     folder._set_status(Status(Phase.SCANNING))
     folder._set_status(Status(Phase.AUTH, "expired"))
-    assert a.told == [("dCache refuses the login", "expired", False)]
+    assert a.told == [("Can't log in to dCache", "expired", False)]
     folder._set_status(Status(Phase.IDLE))
     folder._set_status(Status(Phase.AUTH, "again"))
     assert len(a.told) == 2

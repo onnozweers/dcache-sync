@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from dcache_sync import setup
 from dcache_sync.config import Config
 from dcache_sync.gui.jobs import Job
+from dcache_sync.gui.paste import PasteDialog, new_file
 from dcache_sync.gui.texts import tr
 
 #: Fields of Config; at most one is set.
@@ -38,8 +39,10 @@ class LoginFields(QWidget):
         self.api = QLineEdit()
         self.api.setPlaceholderText("https://dcache.example.org:3880/api/v1")
         self.method = QComboBox()
+        # Scrolling the page must not change it.
+        self.method.wheelEvent = lambda event: event.ignore()
         for key, text in (("netrc", tr("User name and password in a netrc file")),
-                          ("tokenfile", tr("Token in a file")),
+                          ("tokenfile", tr("Macaroon or other token in a file")),
                           ("tokenclient", tr("oidc-agent account")),
                           ("", tr("As configured for ADA"))):
             self.method.addItem(text, key)
@@ -47,9 +50,15 @@ class LoginFields(QWidget):
         self.value_label = QLabel()
         self.browse = QPushButton(tr("Browse…"))
         self.browse.clicked.connect(self._browse)
+        self.paste_button = QPushButton(tr("Paste…"))
+        self.paste_button.clicked.connect(self._paste)
+        #: Files that were made here, for macaroons that were pasted.
+        self._pasted: list[str] = []
+        self.dialog: Optional[PasteDialog] = None
         row = QHBoxLayout()
         row.addWidget(self.value)
         row.addWidget(self.browse)
+        row.addWidget(self.paste_button)
         self.test_button = QPushButton(tr("Test connection"))
         self.test_button.clicked.connect(self.test)
         self.result = QLabel()
@@ -84,6 +93,7 @@ class LoginFields(QWidget):
                                        "tokenclient": tr("required")}.get(key, ""))
         self.value.setEnabled(bool(key))
         self.browse.setEnabled(key not in ("", "tokenclient"))
+        self.paste_button.setVisible(key == "tokenfile")
 
     def _on_changed(self) -> None:
         self.result.clear()
@@ -93,6 +103,34 @@ class LoginFields(QWidget):
         name, _ = QFileDialog.getOpenFileName(self, self.method.currentText(), str(Path.home()))
         if name:
             self.value.setText(name)
+
+    def _paste(self) -> None:
+        dialog = self.dialog = PasteDialog(self.window(), self._use_pasted)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+
+    def _use_pasted(self, token: str) -> None:
+        from dcache_sync import macaroon
+
+        path = str(new_file())
+        macaroon.save(path, token)
+        self._pasted.append(path)
+        self.value.setText(path)
+
+    def drop_pasted(self, used: Optional[str]) -> None:
+        """Remove the files with pasted macaroons, except the one that is used."""
+        for path in self._pasted:
+            if path != used:
+                Path(path).unlink(missing_ok=True)
+        self._pasted.clear()
+
+    @property
+    def macaroon(self):
+        """The Macaroon in the chosen file, if there is one."""
+        from dcache_sync import macaroon
+
+        path = self.value.text().strip()
+        return macaroon.load(path) if path and self.key == "tokenfile" else None
 
     # ---- from and to a Config ----
 
@@ -106,7 +144,8 @@ class LoginFields(QWidget):
         """Put the fields in ``config``. Raises SetupError if something is missing."""
         value = self.value.text().strip()
         if self.key and not value and self.key not in HAS_DEFAULT:
-            raise setup.SetupError(tr("Fill in the token file.") if self.key == "tokenfile"
+            raise setup.SetupError(tr("Fill in the token file, or paste a macaroon.")
+                                   if self.key == "tokenfile"
                                    else tr("Fill in the oidc-agent account."))
         if value and self.key != "tokenclient":
             value = str(Path(value).expanduser())
@@ -132,8 +171,17 @@ class LoginFields(QWidget):
 
     def _tested(self, config: Config, username: str, exists: bool) -> None:
         self.test_button.setEnabled(True)
-        text = (tr("Logged in as {name}.", name=username) if username
-                else tr("The connection works."))
+        from dcache_sync import macaroon
+
+        found = macaroon.load(config.tokenfile) if config.tokenfile else None
+        if not username:
+            text = tr("The connection works.")
+        elif found is not None:
+            text = tr("The connection works, with a macaroon from {name}.", name=username)
+        else:
+            text = tr("Logged in as {name}.", name=username)
+        if found is not None and found.expires is not None:
+            text += " " + tr("It is valid until {date}.", date=found.expiry_text)
         if not exists:
             text += " " + tr("The folder {path} doesn't exist in dCache.",
                              path=config.remote_root)

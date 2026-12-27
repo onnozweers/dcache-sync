@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -20,6 +21,9 @@ from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Status
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
+
+if TYPE_CHECKING:
+    from dcache_sync.macaroon import Macaroon
 
 logger = logging.getLogger("dcache_sync.gui")
 
@@ -51,6 +55,10 @@ class Folder(QObject):
         self.answered: Optional[MassDelete] = None
         self.remote_root = ""
         self.remote_trash: Optional[str] = None
+        #: The file with the token, and the macaroon in it, if there is one.
+        self.tokenfile: Optional[str] = None
+        self.macaroon: Optional[Macaroon] = None
+        self._token_seen: Optional[tuple] = None
         self._new: deque[Activity] = deque()     # filled by other threads
         self._make_syncer = make_syncer
         self._watcher: Optional[Watcher] = None
@@ -186,7 +194,52 @@ class Folder(QObject):
 
     # ---- in the main thread ----
 
+    def _look_at_token(self) -> None:
+        path = self.tokenfile
+        if not path:
+            self.macaroon = self._token_seen = None
+            return
+        from dcache_sync import macaroon
+
+        path = str(Path(path).expanduser())
+        found = macaroon.signature(path)
+        if found is not None and (path, found) != self._token_seen:
+            self._token_seen = path, found
+            self.macaroon = macaroon.load(path)
+
+    @property
+    def macaroon_saved(self) -> float:
+        """Since when we have this macaroon."""
+        return self._token_seen[1][2] / 1e9 if self._token_seen else 0
+
+    @property
+    def macaroon_warning(self) -> int:
+        """How urgent it is to ask for a new one: 0, 1 or 2."""
+        if self.macaroon is None or self.macaroon.expires is None:
+            return 0
+        from dcache_sync.macaroon import warning
+
+        return warning(self.macaroon.expires, self.macaroon_saved, time.time())
+
+    @property
+    def macaroon_expired(self) -> bool:
+        """Whether that is why we can't log in (from a minute before)."""
+        return (self.status.phase is Phase.AUTH and self.macaroon is not None
+                and self.macaroon.expires is not None
+                and self.macaroon.expires - time.time() <= 60)
+
+    def use_macaroon(self, token: str) -> None:
+        """Replace the macaroon. The sync notices it by itself."""
+        from dcache_sync import macaroon
+
+        macaroon.save(self.tokenfile, token)
+        if not self.running and not self._paused:        # it couldn't start
+            self._retry.stop()
+            self.start()
+        self._refresh()
+
     def _refresh(self) -> None:
+        self._look_at_token()
         watcher = self._watcher
         self.progress = watcher.progress if watcher is not None else None
         if self.status.phase is Phase.IDLE:
@@ -233,6 +286,7 @@ class Folder(QObject):
         try:
             config = Config.load(self.root)
             self.remote_root, self.remote_trash = config.remote_root, config.remote_trash
+            self.tokenfile = config.tokenfile
             with FolderLock(self.root):
                 syncer = self._make_syncer(self.root)
                 try:

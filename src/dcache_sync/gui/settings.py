@@ -141,6 +141,7 @@ class SettingsPage(QWidget):
         self._loading = True
         try:
             self.login.show_config(c)
+            self.login.drop_pasted(c.tokenfile)
             self.transfers.setValue(c.transfers)
             self.small_transfers.setValue(c.small_transfers)
             self.ignore.setPlainText("\n".join(p for p in c.ignore if p not in ALWAYS_IGNORED))
