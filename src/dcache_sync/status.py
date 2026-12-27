@@ -66,6 +66,16 @@ class Problem:
 
 
 @dataclass(frozen=True)
+class Contents:
+    """What is synced in a folder. Skipped files are not included."""
+
+    files: int
+    folders: int
+    #: In bytes.
+    size: int
+
+
+@dataclass(frozen=True)
 class Status:
     phase: Phase
     #: The error, for OFFLINE, AUTH, FULL and ERROR.
@@ -76,6 +86,8 @@ class Status:
     #: Which files those are.
     problems: tuple[Problem, ...] = ()
     question: Optional[MassDelete] = None
+    #: With IDLE: what is in the folder.
+    contents: Optional[Contents] = None
     #: With IDLE: something has changed since the last round looked, so there
     #: will be another round soon. (Set by the user interface; see
     #: ``Watcher.pending``.)

@@ -5,7 +5,7 @@ Nextcloud (or any other) server in between. dcache-sync talks to the dCache
 REST API and a WebDAV door directly, through
 [ADA (dcache-pyclient)](https://github.com/sara-nl/dcache-pyclient).
 
-**Status: prototype (0.1).** The sync engine is tested against an
+**Status: prototype.** The sync engine is tested against an
 in-memory stand-in that behaves like dCache where it matters, and the
 Ada adapter against recorded-style API responses. Both the sync and watch
 modes have been tried on a dCache test server (a `master` snapshot, December
@@ -97,6 +97,9 @@ It does the same as `watch`, so don't run both. Syncing goes on when you close t
 window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
 tray icon needs an extension like AppIndicator (Ubuntu has it already); without
 it, closing the window quits the program.
+
+When a folder is up to date, the Status tab shows how many files and folders are
+synced, and their total size. Skipped files are not included.
 
 You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
 `--netrc`, or as in ADA's own configuration when none is given. dcache-sync
@@ -358,7 +361,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 341 tests, no network
+.venv/bin/pytest           # 343 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

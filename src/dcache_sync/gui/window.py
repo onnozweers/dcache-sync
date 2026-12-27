@@ -53,10 +53,13 @@ class FolderCard(QFrame):
         self.name.setFont(font)
         self.remote = QLabel()
         self.title = QLabel()
+        #: How many files and folders there are, when it is up to date.
+        self.contents = QLabel()
         self.details = QLabel()
         #: Until when the macaroon is valid, if there is one.
         self.macaroon = QLabel()
-        for label in (self.name, self.remote, self.title, self.details, self.macaroon):
+        for label in (self.name, self.remote, self.title, self.contents, self.details,
+                      self.macaroon):
             # An error message or a file name is not markup.
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -107,6 +110,7 @@ class FolderCard(QFrame):
         text.addSpacing(6)
         text.addWidget(self.title)
         text.addWidget(self.bar)
+        text.addWidget(self.contents)
         text.addWidget(self.details)
         text.addWidget(self.macaroon)
         buttons = QHBoxLayout()
@@ -203,6 +207,9 @@ class FolderCard(QFrame):
         self.name.setText(str(folder.root))
         self.remote.setText(tr("dCache: {path}", path=folder.remote_root))
         self.title.setText(texts.title(status, finishing))
+        contents = texts.contents(status)
+        self.contents.setText(contents)
+        self.contents.setVisible(bool(contents))
         # The line about the macaroon says it already.
         details = "" if folder.macaroon_expired else texts.details(status, progress, finishing)
         self.details.setText(details)

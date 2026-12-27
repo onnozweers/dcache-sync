@@ -84,6 +84,17 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
     return status.message
 
 
+def contents(status: Status) -> str:
+    """How much is in the folder; only if it is up to date."""
+    found = status.contents
+    if found is None or status.phase is not Phase.IDLE or status.pending or status.errors:
+        return ""
+    return ", ".join([
+        tr("{number} file(s)", found.files, number=f"{found.files:,}"),
+        tr("{number} folder(s)", found.folders, number=f"{found.folders:,}"),
+        format_size(found.size)])
+
+
 def macaroon(found: Macaroon, urgent: bool, now: float) -> str:
     """Until when we can log in."""
     if found.expires is None:

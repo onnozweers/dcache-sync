@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from dcache_sync.models import BaseRecord
+from dcache_sync.status import Contents
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS base (
@@ -120,6 +121,14 @@ class State:
     @_locked
     def count(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM base WHERE is_dir = 0").fetchone()[0]
+
+    @_locked
+    def contents(self) -> Contents:
+        """How much is synced."""
+        found = {is_dir: (number, size) for is_dir, number, size in self._db.execute(
+            "SELECT is_dir, COUNT(*), SUM(size) FROM base GROUP BY is_dir")}
+        files, size = found.get(0, (0, 0))
+        return Contents(files, found.get(1, (0, 0))[0], size)
 
     # ---- local checksum cache ----
 

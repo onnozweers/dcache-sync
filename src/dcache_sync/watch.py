@@ -571,6 +571,7 @@ class Watcher:
             self._retry_soon = bool(report.errors) or any(
                 skip.reason == UNAVAILABLE for skip in result.plan.skipped)
             self._set_status(Phase.IDLE, errors=len(report.errors),
+                             contents=self.syncer.state.contents(),
                              skipped=len(result.plan.skipped),
                              problems=tuple(
                                  [Problem(a.path, text, True) for a, text in report.errors]

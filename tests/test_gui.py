@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -23,7 +24,7 @@ from dcache_sync.gui.app import App  # noqa: E402
 from dcache_sync.gui.tray import Tray  # noqa: E402
 from dcache_sync.lock import FolderLock  # noqa: E402
 from dcache_sync.progress import Progress  # noqa: E402
-from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status  # noqa: E402
+from dcache_sync.status import Contents, MassDelete, Phase, ProgressInfo, Status  # noqa: E402
 from dcache_sync.sync import Syncer  # noqa: E402
 
 from test_status import Remote  # noqa: E402
@@ -159,6 +160,31 @@ def test_status_is_shown(app):
     assert len(a.remote.files) == 3
     assert "Up to date" in a.tray.toolTip() and a.tray.state.text() == "Up to date"
     assert card.remote.text() == "dCache: /x" and card.bar.isHidden()
+
+
+def test_contents_text():
+    status = Status(Phase.IDLE, skipped=1, contents=Contents(4196, 1, 519_547_919))
+    assert texts.contents(status) == "4,196 files, 1 folder, 519.5 MB"
+    for other in (Status(Phase.IDLE), replace(status, pending=True), replace(status, errors=1),
+                  replace(status, phase=Phase.SCANNING)):
+        assert texts.contents(other) == ""
+
+
+def test_contents_are_shown_when_up_to_date(app):
+    a = app(files=3, start=False)
+    folder, card = a.folders[0], a.window.cards[0]
+    (folder.root / "sub" / "empty").mkdir(parents=True)
+    (folder.root / "sub" / "big").write_bytes(b"x" * 5_000)
+    assert card.contents.isHidden()
+    folder.start()
+    assert wait_for(lambda: card.contents.text() == "4 files, 2 folders, 5.0 kB")
+    assert not card.contents.isHidden() and card.title.text() == "Up to date"
+    card.pause_button.click()
+    assert wait_for(lambda: card.title.text() == "Paused")
+    assert card.contents.isHidden()
+    (folder.root / "sub" / "big").unlink()
+    card.pause_button.click()
+    assert wait_for(lambda: card.contents.text() == "3 files, 2 folders, 0.0 kB")
 
 
 def test_progress_is_shown(app):
