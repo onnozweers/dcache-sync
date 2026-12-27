@@ -109,7 +109,7 @@ class RemoteEvents(threading.Thread):
         self.ensure(dirs, remove=False)
 
     def start_channel(self, dirs: set[str]) -> None:
-        from ada.exceptions import AdaNotFoundError
+        from ada.exceptions import AdaForbiddenError, AdaNotFoundError
 
         try:
             state = self.service._state
@@ -119,7 +119,9 @@ class RemoteEvents(threading.Thread):
             else:
                 try:
                     self._load_existing()
-                except AdaNotFoundError:  # channels expire when nobody listens
+                except (AdaNotFoundError, AdaForbiddenError):
+                    # Channels expire when nobody listens. Or it belongs to
+                    # another user, whose login we had before.
                     self._new_channel()
             self.ensure(dirs)
             # Anything that changed between the scan and the subscriptions.
@@ -130,8 +132,8 @@ class RemoteEvents(threading.Thread):
             raise EventsUnavailable(f"could not set up a dCache event channel: {exc}") from exc
 
     def _rel(self, full: str) -> Optional[str]:
-        root = self.remote.root
-        if full == root:
+        root = self.remote.root.rstrip("/")          # "/" with a chroot macaroon
+        if full.rstrip("/") == root:
             return ""
         if full.startswith(root + "/"):
             return full[len(root) + 1:]
@@ -241,7 +243,7 @@ class RemoteEvents(threading.Thread):
     def run(self) -> None:
         import httpx
 
-        from ada.exceptions import AdaNotFoundError
+        from ada.exceptions import AdaForbiddenError, AdaNotFoundError
 
         self._inherit()
         backoff = 5
@@ -262,8 +264,9 @@ class RemoteEvents(threading.Thread):
                 # Nothing happened for a while. Reconnect, in case the
                 # connection is dead; last_id makes dCache resend what we missed.
                 logger.debug("No dCache events for a while; reconnecting.")
-            except AdaNotFoundError:
-                logger.info("The dCache event channel has expired; making a new one.")
+            except (AdaNotFoundError, AdaForbiddenError):
+                logger.info("The dCache event channel has expired, or belongs to another "
+                            "user; making a new one.")
                 last_id = None
                 try:
                     self._replace_channel()
@@ -391,7 +394,7 @@ class Watcher:
         self._answer: Optional[tuple[MassDelete, bool]] = None
         self._asked: Optional[MassDelete] = None
         self.outage = Outage(syncer.remote.is_online, stop=syncer.cancelled,
-                             wake=self._changed_locally)
+                             wake=self._try_now)
         self._events_delay = self.EVENTS_DELAY[0]
         self._events_next = 0.0
         self._events_told = False
@@ -489,10 +492,11 @@ class Watcher:
             items.append(self.queue.get_nowait())
         return items
 
-    def _changed_locally(self) -> bool:
-        """During an outage: someone is working here, so try again now. The
-        queue can be emptied, because a full round follows anyway."""
-        return LOCAL in self._take_all()
+    def _try_now(self) -> bool:
+        """During an outage: someone is working here, or there is a new token,
+        so try again now. The queue can be emptied, because a full round follows
+        anyway."""
+        return LOCAL in self._take_all() or self.syncer.remote.login_changed()
 
     def _remote_dirs(self) -> set[str]:
         snap = self.syncer.remote_snap

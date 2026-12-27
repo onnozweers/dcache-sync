@@ -39,11 +39,21 @@ def find_root(start: str) -> Path:
 
 def connect(config: Config):
     from ada import AdaClient
+    from ada.auth import TokenFileAuth
+    from ada.exceptions import AdaTokenExpiredError
 
     from dcache_sync.limiter import Limits
+    from dcache_sync.macaroon import TokenFile
     from dcache_sync.remote import AdaRemote
 
-    client = AdaClient(**config.ada_kwargs())
+    try:
+        client = AdaClient(**config.ada_kwargs())
+    except AdaTokenExpiredError:
+        if config.tokenfile:
+            TokenFile(config.tokenfile).validate()       # has a clearer message
+        raise
+    if isinstance(client.auth, TokenFileAuth):
+        client.auth = client._api.auth = TokenFile(client.auth.tokenfile)
     return AdaRemote(client, config.remote_root, door=config.webdav_door,
                      trash=config.remote_trash, concurrency=config.api_concurrency,
                      stall_timeout=config.stall_timeout,
@@ -227,10 +237,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(exc, file=sys.stderr)
         return 2
     except Exception as exc:
+        from dcache_sync.macaroon import LoginProblem
+
         if classify(exc) is Kind.OFFLINE and not args.debug:
             print(f"dCache is not available: {exc}", file=sys.stderr)
             if args.command == "sync":
                 print(SAVED, file=sys.stderr)
+            return 2
+        if isinstance(exc, LoginProblem):
+            print(exc, file=sys.stderr)
             return 2
         if type(exc).__module__.startswith("ada"):
             print(f"dCache/ADA error: {exc}", file=sys.stderr)

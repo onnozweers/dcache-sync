@@ -98,8 +98,29 @@ Authentication is whatever ADA supports (`--tokenfile`, `--tokenclient`
 for oidc-agent, `--netrc`, `--proxy`), or ADA's own configuration when
 none is given. dcache-sync stores only *how* to authenticate, never the
 token. For `watch`, oidc-agent is the best choice: ADA gets a fresh
-token for every request. With a macaroon or token file, dcache-sync stops
-with a clear message when it expires.
+token for every request.
+
+If you don't have an account, a data manager who has one can give you a macaroon
+for a folder that exists already:
+
+    ada-cli --netrc --api https://dcache.example.org:3880/api/v1 \
+        getmacaroon /pnfs/example.org/data/project/alice \
+        --permissions DOWNLOAD,UPLOAD,DELETE,MANAGE,LIST \
+        --duration 7d --ip 192.0.2.0/24 --output tokenfile alice
+
+* All these permissions are needed.
+* A macaroon can't be renewed, only replaced by a new one. How long it can be
+  valid depends on the dCache: by default at most 7 days.
+* `--ip` is where the macaroon will be used, not where it is made. If ADA has a
+  default for it (`macaroon_ip`), that may be the wrong address. A laptop that
+  moves between networks needs a range that includes them all.
+* With `--chroot`, the folder is called `/` in dcache-sync.
+
+Send the file (`alice.conf`) through a private channel: anyone who has it can use it.
+Then use it with `--tokenfile alice.conf` (`chmod 600` it first). When it expires,
+syncing waits. Put a new macaroon in the same file, and syncing goes on within
+seconds; no restart is needed. dcache-sync refuses a macaroon that doesn't fit the
+folder, before using it.
 
 You can limit the speed of uploads and downloads. In the window (Settings tab),
 all folders share the limit, and a change works at once. The commands use
@@ -247,6 +268,10 @@ login:
   changed. After `ada-cli stage`, dCache sends an `IN_ATTRIB` event when the
   file is on disk, and `watch` downloads it.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
+* `watch` with a macaroon, with and without `--chroot`: syncing both ways, events,
+  and replacing the macaroon while it runs. An upload that was busy when the
+  macaroon expired was completed. dCache still accepts a macaroon for some time
+  (at least 20 s) after it expired; dcache-sync stops a minute before.
 
 On a production dCache, December 2026: about 500 GB, mostly files of about
 1 GB, at 26 MB/s. That was probably the limit of the network connection: 2
@@ -262,7 +287,7 @@ Still to check:
 
 1. Trees with many more than 2000 folders or 1000 files.
 2. A laptop that sleeps during a transfer, or while files change in dCache.
-3. Other logins than netrc.
+3. Logging in with oidc-agent.
 4. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
    with the in-memory stand-in.)
@@ -311,7 +336,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 259 tests, no network
+.venv/bin/pytest           # 283 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

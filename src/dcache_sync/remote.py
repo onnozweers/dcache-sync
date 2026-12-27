@@ -131,7 +131,11 @@ class Remote(ABC):
         """Make transfers possible again after ``abort_transfers()``."""
 
     def check_auth(self) -> None:
-        """Fail early if the credentials have expired."""
+        """Fail early if the credentials have expired, or don't fit."""
+
+    def login_changed(self) -> bool:
+        """Whether there are new credentials, that were not tried yet."""
+        return False
 
     def is_online(self) -> bool:
         """Whether dCache answers. (Rejecting us is also an answer.)"""
@@ -514,7 +518,21 @@ class AdaRemote(Remote):
         # Ada raises AdaTokenExpiredError when a token expires within 60 s,
         # with a message that says how to get a new one. An oidc-agent
         # account gets a fresh token for every request instead.
-        self.client.auth.validate()
+        from dcache_sync import macaroon
+
+        auth = self.client.auth
+        folders = (self.root, self.trash) if self.trash else (self.root,)
+        if isinstance(auth, macaroon.TokenFile):
+            auth.require(*folders)
+        elif token := getattr(auth, "token", None):          # e.g. $BEARER_TOKEN
+            macaroon.check(token, *folders)
+        auth.validate()
+
+    def login_changed(self) -> bool:
+        from dcache_sync.macaroon import TokenFile
+
+        auth = self.client.auth
+        return isinstance(auth, TokenFile) and auth.changed()
 
     def abort_transfers(self) -> None:
         # Without the lock: webdav() may hold it while it waits for dCache.

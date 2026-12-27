@@ -21,11 +21,19 @@ def check_connection(config: Config, connect: Callable[[Config], Remote],
     empty) and whether the folder exists (now)."""
     remote = connect(config)                 # fails early on a bad URL or login
     try:
+        remote.check_auth()
         entry = remote.stat("")
         if entry is not None and not entry.is_dir:
             raise SetupError(f"'{config.remote_root}' in dCache is a file, not a folder.")
         if entry is None and create:
-            remote.mkdir("")
+            try:
+                remote.mkdir("")
+            except Exception as exc:
+                if not _forbidden(exc):
+                    raise
+                raise SetupError(f"You are not allowed to make the folder "
+                                 f"'{config.remote_root}' in dCache. A macaroon only works "
+                                 "in a folder that exists already.") from exc
         return remote.username(), entry is not None or create
     finally:
         remote.close()
