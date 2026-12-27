@@ -24,6 +24,7 @@ from dcache_sync.errors import Kind, ServerUnavailable, StorageFull, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.outage import Outage
 from dcache_sync.remote import AdaRemote
+from dcache_sync.status import Phase
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
 
@@ -359,45 +360,96 @@ def test_watch_goes_on_after(tmp_path, run_watch, monkeypatch, error, delay):
     assert wait_for(lambda: list(remote.files) == ["0.txt"])
 
 
-def test_events_come_back(tmp_path, monkeypatch):
-    working = []
+class Events:
+    """Stand-in for RemoteEvents."""
 
-    class Events:
-        def __init__(self, *args):
-            self.subscribed = {}
+    error = None
+    #: Subscribing waits for this.
+    go = threading.Event()
 
-        def start_channel(self, dirs):
-            if not working:
-                raise watch.EventsUnavailable("offline")
+    def __init__(self, *args):
+        self.subscribed, self.asked, self.stopped = {}, [], False
 
-        def start(self):
-            pass
+    def ensure(self, dirs):
+        assert self.go.wait(10)
+        self.asked.append(dirs)
+        if self.error:
+            raise self.error
 
-        stop = start
+    start_channel = ensure
 
-        def is_alive(self):
-            return True
+    def start(self):
+        pass
 
-        def ensure(self, dirs):
-            pass
+    def stop(self):
+        self.stopped = True
+
+    def is_alive(self):
+        return not self.stopped
+
+
+@pytest.fixture
+def events(monkeypatch):
+    monkeypatch.setattr(Events, "go", threading.Event())
+    monkeypatch.setattr(Events, "error", None)
     monkeypatch.setattr(watch, "RemoteEvents", Events)
     monkeypatch.setattr(watch, "AdaRemote", FakeRemote)
+    monkeypatch.setattr(Events, "STOP_TIME", 1, raising=False)
+    yield Events
+    Events.go.set()
+
+
+def test_events_come_back(tmp_path, events):
     root, syncer = make(tmp_path, FakeRemote())
     syncer.scan_remote()
     watcher = Watcher(syncer)
-    watcher._update_events()
+
+    def update():
+        watcher._update_events()
+        if watcher._subscribing:
+            watcher._subscribing.join()
+        watcher._use_subscriptions()
+
+    events.go.set()
+    events.error = watch.EventsUnavailable("offline")
+    update()
     assert watcher.events is None and watcher._events_next > time.monotonic() + 50
-    working.append(True)
-    watcher._update_events()
+    events.error = None
+    update()
     assert watcher.events is None            # not all the time
     watcher._events_next = 0
-    watcher._update_events()
+    update()
     first = watcher.events
     assert first is not None
     watcher.outage._since = time.time()      # an outage ends
     watcher._works_again()
-    watcher._update_events()
+    assert first.stopped
+    update()
     assert watcher.events not in (None, first)
+
+
+def test_sync_while_subscribing(tmp_path, events, run_watch):
+    remote = FakeRemote()
+    root, syncer = make(tmp_path, remote, files=1)
+    watcher = run_watch(syncer)
+    assert wait_for(lambda: watcher._subscribing is not None)
+    (root / "sub").mkdir()
+    (root / "sub/new.txt").write_text("x")
+    assert wait_for(lambda: "sub/new.txt" in remote.files)
+    assert watcher.events is None and watcher._subscribing.is_alive()
+    events.go.set()
+    # Also for the folder that was made meanwhile.
+    assert wait_for(lambda: watcher.events and {"", "sub"} in watcher.events.asked)
+
+
+def test_stop_while_subscribing(tmp_path, events, run_watch):
+    root, syncer = make(tmp_path, FakeRemote(), files=1)
+    watcher = run_watch(syncer)
+    assert wait_for(lambda: watcher._subscribing is not None)
+    job = watcher._subscribing
+    watcher.stop()
+    assert wait_for(lambda: watcher.status.phase is Phase.STOPPED)
+    assert job.events.stopped and watcher.events is None
 
 
 # ---- the lock ----
