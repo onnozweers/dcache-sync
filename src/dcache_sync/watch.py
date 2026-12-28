@@ -32,8 +32,9 @@ from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage, format_duration
 from dcache_sync.planner import UNAVAILABLE
 from dcache_sync.remote import AdaRemote, parallel_map
-from dcache_sync.status import MassDelete, Phase, Problem, ProgressInfo, Space, Status
+from dcache_sync.status import MassDelete, Phase, Problem, ProgressInfo, Space, Status, Trash
 from dcache_sync.sync import MassDeleteError, Syncer
+from dcache_sync.trash import look_in_dcache
 
 logger = logging.getLogger("dcache_sync.watch")
 
@@ -403,6 +404,10 @@ class Watcher:
     SLOW = 30
     #: Seconds before asking again how much space there is.
     SPACE_DELAY = 600
+    #: Seconds between counting what is in the trash: at least this, and at
+    #: least so many times what counting took, as each folder is a request.
+    TRASH_DELAY = 30
+    TRASH_REST = 20
 
     def __init__(self, syncer: Syncer) -> None:
         self.syncer = syncer
@@ -418,6 +423,14 @@ class Watcher:
         self.space: Optional[Space] = None
         self._space_next = 0.0
         self._asking_space: Optional[threading.Thread] = None
+        #: What is in the trash in dCache, if we know.
+        self.trash: Optional[Trash] = None
+        self._trash_next = 0.0
+        self._trash_emptied = 0
+        self._made_space = False
+        #: What ``_trash_state()`` was when it was counted.
+        self._trash_counted: Optional[tuple[int, int]] = None
+        self._counting_trash: Optional[threading.Thread] = None
         syncer.on_phase = self._on_phase
         self.stopping = threading.Event()
         self._not_paused = threading.Event()
@@ -485,6 +498,13 @@ class Watcher:
         self._answer = (question, False)
         self.queue.put(FULL)
 
+    def trash_emptied(self) -> None:
+        """Count again what is in the trash. If dCache was full, try again."""
+        self._trash_emptied += 1
+        self._trash_next = 0.0
+        self._made_space = self.status.phase is Phase.FULL
+        self.queue.put(READY)
+
     def _interrupt(self, finish: bool) -> None:
         self._finishing = finish
         self.syncer.cancel(finish)
@@ -532,7 +552,8 @@ class Watcher:
         """During an outage: someone is working here, or there is a new token,
         so try again now. The queue can be emptied, because a full round follows
         anyway."""
-        return LOCAL in self._take_all() or self.syncer.remote.login_changed()
+        return (LOCAL in self._take_all() or self._made_space
+                or self.syncer.remote.login_changed())
 
     def _remote_dirs(self) -> set[str]:
         snap = self.syncer.remote_snap
@@ -545,6 +566,7 @@ class Watcher:
         self._use_answer()
         renewed = False                             # got new credentials for this
         while not self.syncer.cancelled.is_set():
+            self._made_space = False
             before = self.syncer.changes
             try:
                 if dirty and not full:
@@ -624,6 +646,7 @@ class Watcher:
         if kind is Kind.FULL:
             self._set_status(Phase.FULL, str(exc))
             self._update_space(now=True)
+            self._update_trash()
             return self.outage.wait(f"{exc}", "full", self.FULL_DELAY)
         logger.error("Sync round failed: %s", exc)
         self._set_status(Phase.ERROR, str(exc))
@@ -650,11 +673,43 @@ class Watcher:
         except Exception as exc:
             logger.debug("Can't ask how much space there is: %s", exc)
 
+    def _trash_state(self) -> tuple[int, int]:
+        return self.syncer.remote.trashed, self._trash_emptied
+
+    def _update_trash(self) -> None:
+        """Count what is in the trash if we changed that, also in another thread."""
+        if self._counting_trash is not None and self._counting_trash.is_alive():
+            return
+        if self._trash_state() == self._trash_counted or time.monotonic() < self._trash_next:
+            return
+        self._counting_trash = threading.Thread(target=self._count_trash, args=(inherit(),),
+                                                daemon=True, name="dcache-sync-trash")
+        self._counting_trash.start()
+
+    def _count_trash(self, inherited: Callable[[], None]) -> None:
+        inherited()
+        state, start = self._trash_state(), time.monotonic()
+        try:
+            found = look_in_dcache(self.syncer.remote)
+        except Stopped:                      # count when we go on
+            return
+        except Exception as exc:
+            logger.debug("Can't count what is in the trash: %s", exc)
+            delay = self.SPACE_DELAY
+        else:
+            self.trash, self._trash_counted = Trash(len(found.files), found.size), state
+            delay = max(self.TRASH_DELAY, self.TRASH_REST * (time.monotonic() - start))
+        if self._trash_emptied == state[1]:
+            self._trash_next = time.monotonic() + delay
+        else:
+            self.queue.put(READY)            # emptied meanwhile
+
     def _stop_asking_space(self) -> None:
-        thread = self._asking_space
-        if thread is not None and thread.is_alive():
-            if isinstance(self.syncer.remote, AdaRemote):
-                hang_up(self.syncer.remote.api._client)
+        threads = [t for t in (self._asking_space, self._counting_trash)
+                   if t is not None and t.is_alive()]
+        if threads and isinstance(self.syncer.remote, AdaRemote):
+            hang_up(self.syncer.remote.api._client)
+        for thread in threads:
             thread.join(RemoteEvents.STOP_TIME)
 
     # ---- events ----
@@ -804,6 +859,7 @@ class Watcher:
                 self._update_events()
             if self.status.phase is Phase.IDLE:
                 self._update_space()
+                self._update_trash()
             wall = time.time()
 
     def _wait_for_changes(self, timeout: float) -> list[str]:

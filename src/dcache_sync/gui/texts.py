@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QCoreApplication
 
+from dcache_sync.config import TRASH
 from dcache_sync.progress import format_size
-from dcache_sync.status import MassDelete, Phase, ProgressInfo, Space, Status
+from dcache_sync.status import MassDelete, Phase, ProgressInfo, Space, Status, Trash
 
 if TYPE_CHECKING:
     from dcache_sync.macaroon import Macaroon
@@ -89,22 +90,23 @@ def contents(status: Status) -> str:
     found = status.contents
     if found is None or status.phase is not Phase.IDLE or status.pending or status.errors:
         return ""
-    return ", ".join([
+    return tr("Locally: {what}", what=", ".join([
         tr("{number} file(s)", found.files, number=f"{found.files:,}"),
         tr("{number} folder(s)", found.folders, number=f"{found.folders:,}"),
-        format_size(found.size)])
+        format_size(found.size)]))
 
 
 def space(status: Status, found: Optional[Space]) -> str:
-    """How much more fits in dCache; only if it is up to date, or full."""
+    """How much more fits in dCache; only if it is up to date, or full. The
+    window puts "In dCache:" before it."""
     if found is None or not (contents(status) or status.phase is Phase.FULL):
         return ""
     limit = found.tightest
     what = {"user": tr("your quota"), "group": tr("group quota"),
             "poolgroup": tr("poolgroup"), "poolgroups": tr("poolgroups")}[limit.kind]
     if not limit.available:
-        return tr("No space available in dCache ({what})", what=what)
-    return tr("About {size} available in dCache ({what})",
+        return tr("no space available ({what})", what=what)
+    return tr("about {size} available ({what})",
               size=format_size(limit.available), what=what)
 
 
@@ -124,6 +126,22 @@ def space_details(found: Optional[Space]) -> str:
     if found.tape and kinds - {"user", "group"}:
         lines.append(tr("The poolgroup gets space again when files have been written to tape."))
     return "\n".join(lines)
+
+
+def trash(status: Status, found: Optional[Trash]) -> str:
+    """What could make space, or be restored; shown together with the space."""
+    if found is None or not found.files or not (
+            contents(status) or status.phase is Phase.FULL):
+        return ""
+    return tr("{size} in the trash", size=format_size(found.size))
+
+
+def trash_details(found: Optional[Trash]) -> str:
+    if found is None or not found.files:
+        return ""
+    return tr("In the trash: %n file(s), deleted ones and old versions.\n"
+              "You can move them back from '{name}' in the dCache folder.\n"
+              "Click to empty the trash, which makes space.", found.files, name=TRASH)
 
 
 def macaroon(found: Macaroon, urgent: bool, now: float) -> str:

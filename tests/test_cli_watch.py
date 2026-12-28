@@ -44,8 +44,8 @@ def test_status_shows_the_space(tmp_path, monkeypatch, capsys):
     answers = [Space((Limit("group", 5 * 10**9, 10**12), Limit("poolgroup", 10**13, 10**14))),
                Space((Limit("poolgroup", 0, 10**14),))]
     remote.space = lambda: answers.pop(0)
-    for text in ("About 5.0 GB available in dCache (group quota).",
-                 "No space available in dCache (poolgroup)."):
+    for text in ("In dCache: about 5.0 GB available (group quota).",
+                 "In dCache: no space available (poolgroup)."):
         assert cli.main(["status", str(root)]) == 0
         assert text in capsys.readouterr().out
     assert cli.main(["status", str(root)]) == 0          # it can't be asked now

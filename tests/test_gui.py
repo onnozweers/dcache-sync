@@ -166,7 +166,7 @@ def test_status_is_shown(app):
 
 def test_contents_text():
     status = Status(Phase.IDLE, skipped=1, contents=Contents(4196, 1, 519_547_919))
-    assert texts.contents(status) == "4,196 files, 1 folder, 519.5 MB"
+    assert texts.contents(status) == "Locally: 4,196 files, 1 folder, 519.5 MB"
     for other in (Status(Phase.IDLE), replace(status, pending=True), replace(status, errors=1),
                   replace(status, phase=Phase.SCANNING)):
         assert texts.contents(other) == ""
@@ -179,21 +179,21 @@ def test_contents_are_shown_when_up_to_date(app):
     (folder.root / "sub" / "big").write_bytes(b"x" * 5_000)
     assert card.contents.isHidden()
     folder.start()
-    assert wait_for(lambda: card.contents.text() == "4 files, 2 folders, 5.0 kB")
+    assert wait_for(lambda: card.contents.text() == "Locally: 4 files, 2 folders, 5.0 kB")
     assert not card.contents.isHidden() and card.title.text() == "Up to date"
     card.pause_button.click()
     assert wait_for(lambda: card.title.text() == "Paused")
     assert card.contents.isHidden()
     (folder.root / "sub" / "big").unlink()
     card.pause_button.click()
-    assert wait_for(lambda: card.contents.text() == "3 files, 2 folders, 0.0 kB")
+    assert wait_for(lambda: card.contents.text() == "Locally: 3 files, 2 folders, 0.0 kB")
 
 
 def test_space_text():
     status = Status(Phase.IDLE, contents=Contents(1, 1, 1))
     space = Space((Limit("user", 997_900_000_000, 10**12), Limit("group", 10**13, 10**14),
                    Limit("poolgroup", 117 * 10**12, 120 * 10**12)))
-    assert texts.space(status, space) == "About 997.9 GB available in dCache (your quota)"
+    assert texts.space(status, space) == "about 997.9 GB available (your quota)"
     assert texts.space(status, None) == "" == texts.space_details(None)
     assert texts.space(replace(status, phase=Phase.FULL), space)
     assert not texts.space(replace(status, phase=Phase.OFFLINE), space)
@@ -202,7 +202,7 @@ def test_space_text():
     assert lines[0] == "Your quota: 997.9 GB of 1.0 TB available"
     assert len(lines) == 4 and "many hours" in lines[3]
     tape = Space((Limit("poolgroups", 0, 10**12),), tape=True)
-    assert texts.space(status, tape) == "No space available in dCache (poolgroups)"
+    assert texts.space(status, tape) == "no space available (poolgroups)"
     assert texts.space_details(tape).endswith("written to tape.")
 
 
@@ -211,10 +211,29 @@ def test_space_is_shown(app):
     folder, card = a.folders[0], a.window.cards[0]
     a.remote.space = lambda: Space((Limit("group", 5 * 10**9, 10**12),))
     folder.start()
-    assert wait_for(lambda: card.space.text() == "About 5.0 GB available in dCache (group quota)")
+    assert wait_for(lambda: card.space.text() == "In dCache: about 5.0 GB available (group quota)")
     assert not card.space.isHidden() and "Group quota" in card.space.toolTip()
     folder.pause()
     assert wait_for(lambda: card.title.text() == "Paused") and card.space.isHidden()
+
+
+def test_the_trash_is_shown_with_a_link(app):
+    a = app(files=1, start=False)
+    folder, card, wanted = a.folders[0], a.window.cards[0], []
+    card.trash_wanted.connect(lambda: wanted.append(1))
+    a.remote.write(".dcache-sync-trash/1/b", b"x" * 2000)
+    folder.start()
+    link = '<a href="trash">2.0 kB in the trash</a>'
+    assert wait_for(lambda: card.space.text() == f"In dCache: {link}")     # the space is not known
+    assert "1 file," in card.space.toolTip()
+    folder._watcher.space = Space((Limit("group", 5 * 10**9, 10**12),))
+    assert wait_for(lambda: card.space.text()
+                    == f"In dCache: about 5.0 GB available (group quota) · {link}")
+    card.space.linkActivated.emit("trash")
+    assert wanted == [1]
+    del a.remote.files[".dcache-sync-trash/1/b"]
+    folder.trash_emptied()
+    assert wait_for(lambda: "trash" not in card.space.text())
 
 
 def test_progress_is_shown(app):

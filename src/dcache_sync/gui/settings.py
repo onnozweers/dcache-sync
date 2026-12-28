@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from dcache_sync import setup
-from dcache_sync.config import DEFAULT_IGNORE, Config
+from dcache_sync.config import DEFAULT_IGNORE, TRASH, Config
 from dcache_sync.gui import desktop
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.login import LoginFields, error_text
@@ -51,8 +51,10 @@ class SettingsPage(QWidget):
         self.poll = number(1, 24 * 60, tr(" min"))
         self.api_concurrency = number(1, 64)
         self.max_deletes = number(1, 1_000_000)
+        self.use_trash = QCheckBox(tr("Move deleted files to a trash folder in dCache"))
         self.trash = QLineEdit()
-        self.trash.setPlaceholderText(tr("none: files are really deleted"))
+        self.trash.setPlaceholderText(tr("{name} in the synced folder", name=TRASH))
+        self.use_trash.toggled.connect(self.trash.setEnabled)
         self.door = QLineEdit()
         self.door.setPlaceholderText(tr("found automatically"))
         self.message = QLabel()
@@ -87,7 +89,8 @@ class SettingsPage(QWidget):
             (tr("Without events, look every"), self.poll),
             (tr("Requests to dCache at the same time"), self.api_concurrency),
             (tr("Ask before deleting more files than"), self.max_deletes),
-            (tr("Trash folder in dCache"), self.trash),
+            (self.use_trash,),
+            (tr("Another trash folder in dCache"), self.trash),
             (tr("Address of the WebDAV door"), self.door)))
         column.addStretch()
         inner = QScrollArea()
@@ -108,7 +111,7 @@ class SettingsPage(QWidget):
                        self.small_transfers.valueChanged, self.ignore.textChanged,
                        self.events.toggled, self.poll.valueChanged,
                        self.api_concurrency.valueChanged, self.max_deletes.valueChanged,
-                       self.trash.textChanged, self.door.textChanged):
+                       self.use_trash.toggled, self.trash.textChanged, self.door.textChanged):
             signal.connect(self._on_changed)
         self.load()
 
@@ -150,6 +153,8 @@ class SettingsPage(QWidget):
             self.poll.setValue(max(1, round(c.poll_interval / 60)))
             self.api_concurrency.setValue(c.api_concurrency)
             self.max_deletes.setValue(c.max_deletes)
+            self.use_trash.setChecked(c.use_remote_trash)
+            self.trash.setEnabled(c.use_remote_trash)
             self.trash.setText(c.remote_trash or "")
             self.door.setText(c.webdav_door or "")
         finally:
@@ -176,7 +181,10 @@ class SettingsPage(QWidget):
         if trash:
             trash = "/" + trash.strip("/")
             if f"{trash}/".startswith(f"{c.remote_root.rstrip('/')}/"):
-                raise setup.SetupError(tr("The trash folder can't be in the synced folder."))
+                raise setup.SetupError(tr(
+                    "Another trash folder can't be in the synced folder. Leave it empty to use "
+                    "'{name}' in there.", name=TRASH))
+        c.use_remote_trash = self.use_trash.isChecked()
         c.remote_trash = trash or None
         c.webdav_door = self.door.text().strip() or None
         return c

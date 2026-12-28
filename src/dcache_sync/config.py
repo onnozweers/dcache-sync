@@ -16,10 +16,18 @@ from typing import Optional
 META_DIR = ".dcache-sync"
 CONFIG_FILE = "config.json"
 
-DEFAULT_IGNORE = [
+#: The trash in the dCache folder. OWN_FILES covers it, also in older versions.
+TRASH = ".dcache-sync-trash"
+
+#: Never synced, whatever ``ignore`` says.
+OWN_FILES = [
     ".dcache-sync",          # our own metadata
-    ".dcache-sync-*",        # temporary uploads, on both sides
+    ".dcache-sync-*",        # temporary uploads and the trash, on both sides
     "*.dcache-sync-part",
+]
+
+DEFAULT_IGNORE = [
+    *OWN_FILES,
     ".DS_Store",
     "Thumbs.db",
     "desktop.ini",
@@ -88,9 +96,19 @@ class Config:
     #: for the next round: they may still be being written.
     settle_time: float = 2.0
 
-    #: If set, remote files that dcache-sync deletes are moved into this
-    #: dCache directory instead (it must be outside remote_root).
+    #: Move files that would be deleted in dCache to a trash folder there. That
+    #: also goes for the old version of a file that has changed.
+    use_remote_trash: bool = True
+    #: Another trash folder: a dCache path outside remote_root. None: the folder
+    #: ``.dcache-sync-trash`` in remote_root.
     remote_trash: Optional[str] = None
+
+    @property
+    def trash_folder(self) -> Optional[str]:
+        """The trash folder in dCache, if it is used."""
+        if not self.use_remote_trash:
+            return None
+        return self.remote_trash or f"{self.remote_root.rstrip('/')}/{TRASH}"
 
     # ---- loading and saving ----
 

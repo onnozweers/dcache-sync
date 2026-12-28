@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from html import escape
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -21,6 +22,7 @@ from dcache_sync.gui.log import LogTab
 from dcache_sync.gui.paste import PasteDialog
 from dcache_sync.gui.settings import SettingsTab
 from dcache_sync.gui.texts import tr
+from dcache_sync.gui.trash import TrashDialog
 from dcache_sync.status import MassDelete, Phase
 
 #: Finish the current files without asking if it takes at most this many seconds.
@@ -38,6 +40,7 @@ class FolderCard(QFrame):
     problems_wanted = Signal()
     settings_wanted = Signal()
     log_wanted = Signal()
+    trash_wanted = Signal()
     remove_wanted = Signal()
     clicked = Signal()
 
@@ -55,7 +58,7 @@ class FolderCard(QFrame):
         self.title = QLabel()
         #: How many files and folders there are, when it is up to date.
         self.contents = QLabel()
-        #: How much more fits in dCache.
+        #: How much more fits in dCache, and what is in the trash there.
         self.space = QLabel()
         self.details = QLabel()
         #: Until when the macaroon is valid, if there is one.
@@ -66,6 +69,9 @@ class FolderCard(QFrame):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             label.setWordWrap(True)
+        self.space.setTextFormat(Qt.TextFormat.RichText)         # with a link
+        self.space.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.space.linkActivated.connect(lambda _: self.trash_wanted.emit())
         palette = self.remote.palette()      # less prominent
         palette.setColor(QPalette.ColorRole.WindowText,
                          palette.color(QPalette.ColorRole.PlaceholderText))
@@ -101,6 +107,7 @@ class FolderCard(QFrame):
         menu = QMenu(self.more_button)
         menu.addAction(tr("Settings"), self.settings_wanted.emit)
         menu.addAction(tr("Show log"), self.log_wanted.emit)
+        self.trash_action = menu.addAction(tr("Empty trash…"), self.trash_wanted.emit)
         menu.addSeparator()
         self.remove_action = menu.addAction(tr("Stop syncing this folder…"),
                                             self.remove_wanted.emit)
@@ -213,9 +220,16 @@ class FolderCard(QFrame):
         contents = texts.contents(status)
         self.contents.setText(contents)
         self.contents.setVisible(bool(contents))
-        space = texts.space(status, folder.space)
-        self.space.setText(space)
-        self.space.setToolTip(texts.space_details(folder.space))
+        space = escape(texts.space(status, folder.space))
+        trash = escape(texts.trash(status, folder.trash))
+        if trash:
+            space += (" · " if space else "") + f'<a href="trash">{trash}</a>'
+        if space:
+            space = escape(tr("In dCache:")) + " " + space
+        if space != self.space.text():       # don't disturb a click
+            self.space.setText(space)
+        self.space.setToolTip("\n".join(filter(None, (
+            texts.space_details(folder.space), texts.trash_details(folder.trash)))))
         self.space.setVisible(bool(space))
         # The line about the macaroon says it already.
         details = "" if folder.macaroon_expired else texts.details(status, progress, finishing)
@@ -259,6 +273,8 @@ class Window(QTabWidget):
     def __init__(self, has_tray: bool, connect: Callable, log: LogTab) -> None:
         super().__init__()
         self.has_tray = has_tray
+        self._connect = connect
+        self.trash_dialog: Optional[TrashDialog] = None
         self.setWindowTitle("dcache-sync")
         self.resize(760, 520)
         self.cards: list[FolderCard] = []
@@ -310,6 +326,7 @@ class Window(QTabWidget):
         self._column.insertWidget(len(self.cards), card)      # after the hint
         card.pause_clicked.connect(lambda: self.pause_wanted.emit(folder))
         card.remove_wanted.connect(lambda: self.remove_wanted.emit(folder))
+        card.trash_wanted.connect(lambda: self.show_trash(folder))
         card.clicked.connect(lambda: self.choose(folder))
         for signal, tab in ((card.problems_wanted, self.activity),
                             (card.settings_wanted, self.settings), (card.log_wanted, self.log)):
@@ -354,6 +371,11 @@ class Window(QTabWidget):
     def show_tab(self, tab: QWidget, folder: Optional[Folder] = None) -> None:
         self.choose(folder)
         self.setCurrentWidget(tab)
+
+    def show_trash(self, folder: Folder) -> None:
+        dialog = self.trash_dialog = TrashDialog(self, folder, self._connect)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
 
     # ---- the window itself ----
 

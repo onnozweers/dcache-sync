@@ -131,6 +131,7 @@ dcache-sync init ~/dCache /pnfs/example.org/data/users/homer/sync \
 dcache-sync status ~/dCache                 # dry run: what would happen
 dcache-sync sync ~/dCache                   # one round
 dcache-sync watch ~/dCache                  # keep syncing
+dcache-sync trash ~/dCache                  # how much is in the trash
 ```
 
 ### Logging in
@@ -180,6 +181,24 @@ no restart is needed. dcache-sync refuses a macaroon that doesn't fit the folder
 before using it. A pasted macaroon is kept in `~/.config/dcache-sync/macaroons`, in a
 file that only you can read.
 
+### The trash
+
+What dcache-sync deletes in dCache is moved to a hidden folder `.dcache-sync-trash` in the
+synced dCache folder, which is not synced itself. It is never emptied automatically, and
+**it counts for your quota**: deleting files doesn't free any space until you empty the
+trash. The Status tab shows how much is in there. The trash on your computer takes space
+there. To empty them:
+
+* In the window, click on "… in the trash" in the Status tab, or choose "Empty trash…" in
+  the "More" menu of a folder. It shows how much there is on both sides, and you can
+  choose one of the two.
+* In a terminal, `dcache-sync trash ~/dCache` shows how much there is, and
+  `dcache-sync trash ~/dCache --empty` deletes both permanently.
+
+In the Settings tab you can choose another trash folder in dCache, outside the synced one
+(`remote_trash` in `config.json`). dcache-sync never empties that. You can also turn it off
+(`use_remote_trash`); then files are deleted from dCache immediately, which can't be undone.
+
 ### Speed and other settings
 
 You can limit the speed of uploads and downloads. In the window (Settings tab),
@@ -187,7 +206,7 @@ all folders share the limit, and a change works at once. The commands use
 `upload_limit` and `download_limit` in `config.json` of the folder instead, in kB/s.
 
 The other settings are in `<folder>/.dcache-sync/config.json`: safety limits, ignore
-patterns, poll intervals and an optional trash folder in dCache. The Settings tab has
+patterns, poll intervals and the trash folder in dCache. The Settings tab has
 the most important ones. [`config.py`](src/dcache_sync/config.py) explains them all.
 
 ## How it works
@@ -242,11 +261,7 @@ Please test dcache-sync thoroughly before you use it with production data:
 * Look at what the first sync will do: `dcache-sync status` shows it without changing
   anything, and so does the window when you add a folder.
 * A sync is not a backup: what you delete on one side is deleted on the other side too.
-  In dCache that is permanent, because dCache has no undelete. But dcache-sync can move
-  the files to a trash folder in dCache instead. Set it in the window (Settings
-  tab, "Trash folder in dCache"), or as `remote_trash` in
-  `<folder>/.dcache-sync/config.json`. The folder must exist already,
-  and be outside the synced folder.
+  You can get it back from [the trash](#the-trash), until that is emptied.
 
 What dcache-sync does to protect your data:
 
@@ -269,8 +284,10 @@ What dcache-sync does to protect your data:
 * **Missing ≠ deleted.** A missing local folder (e.g. an unmounted disk),
   a missing remote folder, or a directory that can't be listed (network,
   permissions) is never read as "everything deleted".
-* **Local deletions go to `.dcache-sync/trash/<date>/`.** For deletions in dCache, you
-  can choose a trash folder; see above.
+* **There is a trash on both sides.** Files that dcache-sync deletes are moved to
+  `.dcache-sync-trash/<date>/` in the dCache folder, or to `.dcache-sync/trash/<date>/`
+  in the local folder. The same goes for the old version in dCache of a file that you
+  changed. To restore a file, move it back. See [The trash](#the-trash).
 * **Tape.** Files that are only on tape (NEARLINE) are never downloaded,
   so dcache-sync never triggers staging one file at a time. They are reported
   as skipped: `status` and `dcache-sync -v sync` list them all, `sync` and
@@ -346,6 +363,8 @@ netrc login:
   and a conflict. A synced file whose disk copy is purged doesn't count as
   changed. After `ada-cli stage`, dCache sends an `IN_ATTRIB` event when the
   file is on disk, and `watch` downloads it.
+* The trash in dCache, with a netrc login and with a macaroon for only the synced folder:
+  160 deleted files in 160 folders were moved there in 5 s, and emptying it took 1 s.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 * `watch` with a macaroon, with and without `--chroot`: syncing both ways, events,
   and replacing the macaroon while it runs. An upload that was busy when the
@@ -421,13 +440,13 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 375 tests, no network
+.venv/bin/pytest           # 399 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
 `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py`
 (careful execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
-`agent.py` (oidc-agent), `macaroon.py`, `space.py` (quotas and poolgroups),
+`agent.py` (oidc-agent), `macaroon.py`, `space.py` (quotas and poolgroups), `trash.py`,
 `state.py` (SQLite), `watch.py`, `cli.py`.
 
 ## License

@@ -18,7 +18,9 @@ from dcache_sync.config import Config
 from dcache_sync.context import set_folder
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
-from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Space, Status
+from dcache_sync.status import (
+    Activity, MassDelete, Phase, Problem, ProgressInfo, Space, Status, Trash,
+)
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
 
@@ -51,6 +53,8 @@ class Folder(QObject):
         self.progress: Optional[ProgressInfo] = None
         #: How much more fits in dCache, if we know.
         self.space: Optional[Space] = None
+        #: What is in the trash in dCache, if we know.
+        self.trash: Optional[Trash] = None
         #: What could not be synced in the last complete round.
         self.problems: tuple[Problem, ...] = ()
         #: The question that was answered, until something happens with it.
@@ -122,6 +126,12 @@ class Folder(QObject):
                 self._watcher.restore_deleted(question)
         self.answered = question
         self._refresh()
+
+    def trash_emptied(self) -> None:
+        """Count again what is in the trash."""
+        with self._lock:
+            if self._watcher is not None:
+                self._watcher.trash_emptied()
 
     def stop(self, finish: bool = False) -> None:
         """Stop for good; ``ended`` follows."""
@@ -257,6 +267,7 @@ class Folder(QObject):
         watcher = self._watcher
         self.progress = watcher.progress if watcher is not None else None
         self.space = watcher.space if watcher is not None else None
+        self.trash = watcher.trash if watcher is not None else None
         if self.status.phase is Phase.IDLE:
             pending = watcher is not None and watcher.pending
             if pending != self.status.pending:
@@ -300,7 +311,7 @@ class Folder(QObject):
         set_folder(str(self.root))
         try:
             config = Config.load(self.root)
-            self.remote_root, self.remote_trash = config.remote_root, config.remote_trash
+            self.remote_root, self.remote_trash = config.remote_root, config.trash_folder
             self.tokenfile, self.tokenclient = config.tokenfile, config.tokenclient
             with FolderLock(self.root):
                 syncer = self._make_syncer(self.root)

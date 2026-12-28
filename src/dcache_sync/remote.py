@@ -17,6 +17,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
@@ -74,6 +75,8 @@ class Remote(ABC):
         self.uploads: "set[str] | Uploads" = set()
         #: Set to break off scanning; it raises Stopped.
         self.cancelled = threading.Event()
+        #: Number of files that were moved to a trash folder.
+        self.trashed = 0
         #: To share a speed limit, replace it before the first transfer.
         self.limits = Limits()
 
@@ -106,7 +109,8 @@ class Remote(ABC):
         """Create a directory (and missing parents)."""
 
     def discard(self, rel: str) -> None:
-        """Delete one of our own temporary files (never to a trash folder)."""
+        """Really delete, not to a trash folder: our own temporary files, and what is
+        in the trash."""
         self.delete(rel)
 
     def close(self) -> None:
@@ -120,6 +124,10 @@ class Remote(ABC):
         """The whole path of our home directory in dCache, if known. With a
         macaroon: the folder that it's for."""
         return ""
+
+    def list_sizes(self, rel: str) -> list[Entry]:
+        """Like ``list_dir()``, but maybe with only the names, kinds and sizes."""
+        return self.list_dir(rel)
 
     def folders(self, rel: str) -> list[str]:
         """Only the names of the folders in a folder."""
@@ -309,6 +317,10 @@ class AdaRemote(Remote):
         self.api = client._api  # Ada's REST client; see README, "Wishes for Ada"
         self.root = "/" + root.strip("/")
         self.trash = trash
+        #: Folders that exist in the trash, and a lock for each of them.
+        self._trash_dirs: set[str] = set()
+        self._trash_locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._trash_lock = threading.Lock()
         self.concurrency = concurrency
         self.stall_timeout = stall_timeout
         self.limits = limits or Limits()
@@ -468,7 +480,14 @@ class AdaRemote(Remote):
     # ---- primitives ----
 
     def list_dir(self, rel: str) -> list[Entry]:
-        data = self._namespace(rel, children="true", checksum="true", locality="true")
+        return self._list(rel, checksum="true", locality="true")
+
+    def list_sizes(self, rel: str) -> list[Entry]:
+        # Checksums and locality take dCache more time.
+        return self._list(rel)
+
+    def _list(self, rel: str, **details: str) -> list[Entry]:
+        data = self._namespace(rel, children="true", **details)
         if data.get("fileType", "DIR") != "DIR":
             raise RemoteNotFound(rel)
         base = f"{rel}/" if rel else ""
@@ -500,10 +519,61 @@ class AdaRemote(Remote):
         from ada.utils import encode_path
 
         if self.trash and not is_dir:
-            name = f"{uuid.uuid4().hex[:8]}-{rel.replace('/', '__')}"
-            self.client.namespace.mv(self.full(rel), f"{self.trash.rstrip('/')}/{name}")
+            self._to_trash(rel)
             return
         self.api.delete(f"namespace/{encode_path(self.full(rel))}")
+
+    def _to_trash(self, rel: str) -> None:
+        """Move a file to ``<trash>/<date>/<path>``."""
+        from ada.exceptions import AdaAPIError, AdaError, AdaPathError
+
+        target = f"{self.trash.rstrip('/')}/{date.today().isoformat()}/{rel}"
+        folder = parent_of(target)
+        known = folder in self._trash_dirs
+        try:
+            self._make_trash_dir(folder)
+        except AdaError:
+            self._trash_dirs.clear()         # perhaps someone has emptied the trash
+            self._make_trash_dir(folder)
+        for last in (False, True):
+            try:
+                self.client.namespace.mv(self.full(rel), target)
+                with self._trash_lock:
+                    self.trashed += 1
+                return
+            except AdaPathError:             # deleted before today: keep both
+                if last:
+                    raise
+                target += f".{uuid.uuid4().hex[:8]}"
+            except AdaAPIError as exc:
+                if last or not known or exc.status_code in (401, 403, 404):
+                    raise
+                self._trash_dirs.clear()     # the same
+                self._make_trash_dir(folder)
+
+    def _make_trash_dir(self, folder: str) -> None:
+        """With one request for each new folder; other threads can make others."""
+        if folder in self._trash_dirs:
+            return
+        with self._trash_lock:
+            lock = self._trash_locks[folder]
+        with lock:
+            if folder in self._trash_dirs:
+                return
+            if folder == self.trash.rstrip("/"):
+                self.client.namespace.mkdir(folder, recursive=True)
+            else:
+                from ada.exceptions import AdaAPIError
+                from ada.utils import encode_path
+
+                parent, name = parent_of(folder), PurePosixPath(folder).name
+                self._make_trash_dir(parent)
+                try:
+                    self.api.post(f"namespace/{encode_path(parent)}",
+                                  json={"action": "mkdir", "name": name})
+                except AdaAPIError:
+                    self.client.namespace.mkdir(folder)      # fine if it exists
+            self._trash_dirs.add(folder)
 
     def discard(self, rel: str) -> None:
         from ada.utils import encode_path

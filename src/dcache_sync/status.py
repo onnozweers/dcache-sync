@@ -100,6 +100,15 @@ class Space:
 
 
 @dataclass(frozen=True)
+class Trash:
+    """What is in the trash in dCache."""
+
+    files: int
+    #: In bytes.
+    size: int
+
+
+@dataclass(frozen=True)
 class Status:
     phase: Phase
     #: The error, for OFFLINE, AUTH, FULL and ERROR.

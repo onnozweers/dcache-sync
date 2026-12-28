@@ -149,6 +149,7 @@ def many_deleted(a, monkeypatch=None):
 def test_delete_them(app):  # noqa: F811
     a = app(files=30)
     card = many_deleted(a)
+    a.folders[0].remote_trash = None                     # it can't be undone
     card.delete_button.click()
     assert card.box.text() == "Delete 30 files in dCache?"
     button(card.box, "Cancel").click()                  # that's also the default
@@ -173,6 +174,7 @@ def test_restore_them(app):  # noqa: F811
 def test_show_which_files(app):  # noqa: F811
     a = app(files=30)
     card = many_deleted(a)
+    a.folders[0].remote_trash = None                     # it can't be undone
     card.show_button.click()
     dialog = card.dialog
     assert len(dialog.model.rows) == 30

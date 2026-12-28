@@ -65,7 +65,7 @@ def connect(config: Config):
     elif isinstance(client.auth, TokenOidcAgentAuth):
         client.auth = client._api.auth = AgentToken(client.auth.client)
     return AdaRemote(client, config.remote_root, door=config.webdav_door,
-                     trash=config.remote_trash, concurrency=config.api_concurrency,
+                     trash=config.trash_folder, concurrency=config.api_concurrency,
                      stall_timeout=config.stall_timeout,
                      limits=Limits(config.upload_limit, config.download_limit))
 
@@ -138,8 +138,8 @@ def print_space(remote) -> None:
         return
     if space is not None:
         limit = space.tightest
-        size = f"About {format_size(limit.available)}" if limit.available else "No space"
-        print(f"{size} available in dCache "
+        size = f"about {format_size(limit.available)}" if limit.available else "no space"
+        print(f"In dCache: {size} available "
               f"({names.get(limit.kind, limit.kind)}).")
 
 
@@ -190,6 +190,30 @@ def cmd_sync(args) -> int:
     return 1 if rep.errors else 0
 
 
+def cmd_trash(args) -> int:
+    from dcache_sync import trash
+
+    root = find_root(args.folder)
+    config = Config.load(root)
+    remote = connect(config)
+    try:
+        in_dcache, on_computer = trash.look_in_dcache(remote), trash.look_on_computer(root)
+        for name, found in (("In dCache", in_dcache), ("On this computer", on_computer)):
+            print(f"{name}: {len(found.files)} file(s), {format_size(found.size)}")
+        if config.remote_trash:
+            print(f"Your own trash folder '{config.remote_trash}' in dCache is not included.")
+        if not args.empty:
+            return 0
+        results = [trash.empty_on_computer(on_computer),
+                   trash.empty_in_dcache(remote, in_dcache)]
+    finally:
+        remote.close()
+    failed = sum(r.failed for r in results)
+    print(f"{sum(r.deleted for r in results)} file(s) deleted"
+          + (f", {failed} FAILED" if failed else "") + ".")
+    return 1 if failed else 0
+
+
 def cmd_watch(args) -> int:
     from dcache_sync.watch import Watcher
 
@@ -229,12 +253,16 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", cmd_status, "show what a sync would do, without changing anything"),
         ("sync", cmd_sync, "sync once"),
         ("watch", cmd_watch, "keep syncing as files change"),
+        ("trash", cmd_trash, "show how much is in the trash, or empty it"),
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("folder", nargs="?", default=".", help="dcache-sync folder (default: here)")
         if name == "sync":
             p.add_argument("--allow-mass-delete", action="store_true",
                            help="allow this round to delete more files than the safety limit")
+        if name == "trash":
+            p.add_argument("--empty", action="store_true",
+                           help="delete it permanently, in dCache and on this computer")
         p.set_defaults(func=func)
     return parser
 

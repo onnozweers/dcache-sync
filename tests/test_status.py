@@ -17,7 +17,7 @@ from dcache_sync.config import Config
 from dcache_sync.errors import Stopped, StorageFull
 from dcache_sync.progress import Progress
 from dcache_sync.remote import AdaRemote
-from dcache_sync.status import Limit, Phase, Space
+from dcache_sync.status import Limit, Phase, Space, Trash
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import LocalEvents, Watcher
 
@@ -638,3 +638,84 @@ def test_space_is_asked_at_once_when_it_is_full(watching):
     remote.error = StorageFull("quota")
     w = watching(remote).start()
     assert w.reaches(Phase.FULL) and wait_for(lambda: w.watcher.space == SPACE)
+
+
+# ---- what is in the trash ----
+
+class TrashRemote(Remote):
+    """Counts how often someone looks in the trash."""
+
+    looked = 0
+
+    def list_sizes(self, rel):
+        self.looked += rel == ".dcache-sync-trash"
+        return super().list_sizes(rel)
+
+    def fill(self, name):
+        self.write(f".dcache-sync-trash/1/{name}", b"12345")
+        self.trashed += 1
+
+
+def test_the_trash_is_counted_when_it_changes(watching, monkeypatch):
+    remote = TrashRemote()
+    remote.fill("a")
+    w = watching(remote, files=1).start()
+    assert wait_for(lambda: w.watcher.trash == Trash(1, 5))
+    w.path(1).write_text("x")
+    assert wait_for(lambda: "1.txt" in remote.files) and w.reaches(Phase.IDLE)
+    remote.fill("b")
+    w.path(2).write_text("x")
+    assert wait_for(lambda: "2.txt" in remote.files) and w.reaches(Phase.IDLE)
+    time.sleep(0.2)
+    assert remote.looked == 1                              # not again so soon
+    w.watcher._trash_next = 0.0
+    w.path(3).write_text("x")
+    assert wait_for(lambda: w.watcher.trash == Trash(2, 10)) and remote.looked == 2
+    for path in [p for p in remote.files if "trash" in p]:
+        del remote.files[path]
+    w.watcher.trash_emptied()
+    assert wait_for(lambda: w.watcher.trash == Trash(0, 0))
+
+
+def test_the_trash_is_emptied_while_it_is_counted(watching):
+    remote, go = TrashRemote(), threading.Event()
+    remote.fill("a")
+    real = remote.list_sizes
+
+    def slow(rel):
+        found = real(rel)
+        go.wait(5)
+        return found
+    remote.list_sizes = slow
+    w = watching(remote).start()
+    assert wait_for(lambda: remote.looked == 1) and w.reaches(Phase.IDLE)
+    del remote.files[".dcache-sync-trash/1/a"]
+    w.watcher.trash_emptied()
+    time.sleep(0.1)
+    go.set()
+    assert wait_for(lambda: remote.looked == 2 and w.watcher.trash == Trash(0, 0))
+
+
+def test_counting_the_trash_fails(watching):
+    remote = TrashRemote()
+
+    def fail(rel):
+        remote.looked += 1
+        raise ConnectionError("no answer")
+    remote.list_sizes = fail
+    w = watching(remote, files=1).start()
+    assert wait_for(lambda: remote.looked == 1) and w.reaches(Phase.IDLE)
+    assert w.watcher.trash is None and wait_for(lambda: w.watcher._trash_next > 0)
+
+
+def test_emptying_the_trash_when_it_is_full(watching, monkeypatch):
+    monkeypatch.setattr(outage, "SLICE", 0.05)
+    monkeypatch.setattr(outage, "FIRST_DELAY", 0.5)
+    remote = TrashRemote()
+    remote.fill("a")
+    remote.error = StorageFull("quota")
+    w = watching(remote).start()
+    assert w.reaches(Phase.FULL)
+    remote.error = None
+    w.watcher.trash_emptied()                              # doesn't wait for FULL_DELAY
+    assert w.reaches(Phase.IDLE)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from dcache_sync.config import META_DIR, Config
+from dcache_sync.config import META_DIR, OWN_FILES, Config
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.executor import Executor, Report
 from dcache_sync.localfs import CASE_INSENSITIVE, Ignore, LocalFS, name_problem
@@ -71,7 +71,7 @@ class Syncer:
                  state: Optional[State] = None) -> None:
         self.root = root
         self.config = config
-        self.ignore = Ignore(config.ignore)
+        self.ignore = Ignore([*OWN_FILES, *config.ignore])
         self.local = LocalFS(root, self.ignore, settle_time=config.settle_time,
                              progress_interval=config.progress_interval)
         self.remote = remote
