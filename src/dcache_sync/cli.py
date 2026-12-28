@@ -20,6 +20,7 @@ from dcache_sync.config import Config
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
 from dcache_sync.planner import Plan
+from dcache_sync.progress import format_size
 from dcache_sync.version import ShowVersion, details
 
 logger = logging.getLogger("dcache_sync")
@@ -128,6 +129,20 @@ def print_plan(plan: Plan, verbose: bool) -> None:
     print_recent(plan)
 
 
+def print_space(remote) -> None:
+    names = {"user": "your quota", "group": "group quota"}
+    try:
+        space = remote.space()
+    except Exception as exc:                 # not what this command is about
+        logger.debug("Can't ask how much space there is: %s", exc)
+        return
+    if space is not None:
+        limit = space.tightest
+        size = f"About {format_size(limit.available)}" if limit.available else "No space"
+        print(f"{size} available in dCache "
+              f"({names.get(limit.kind, limit.kind)}).")
+
+
 def cmd_status(args) -> int:
     syncer = make_syncer(find_root(args.folder))
     try:
@@ -137,6 +152,7 @@ def cmd_status(args) -> int:
             syncer.check_limits(result.plan)
         except Exception as exc:
             print(f"\nNote: {exc}")
+        print_space(syncer.remote)
     finally:
         syncer.close()
     return 0

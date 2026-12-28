@@ -8,6 +8,7 @@ import time
 
 from dcache_sync import cli
 from dcache_sync.config import Config
+from dcache_sync.status import Limit, Space
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
 
@@ -36,6 +37,19 @@ def test_status_then_sync(tmp_path, monkeypatch, capsys):
     assert "2 change(s) synced" in capsys.readouterr().out
     assert cli.main(["status", str(root)]) == 0
     assert "Everything is in sync." in capsys.readouterr().out
+
+
+def test_status_shows_the_space(tmp_path, monkeypatch, capsys):
+    root, remote = setup(tmp_path, monkeypatch)
+    answers = [Space((Limit("group", 5 * 10**9, 10**12), Limit("poolgroup", 10**13, 10**14))),
+               Space((Limit("poolgroup", 0, 10**14),))]
+    remote.space = lambda: answers.pop(0)
+    for text in ("About 5.0 GB available in dCache (group quota).",
+                 "No space available in dCache (poolgroup)."):
+        assert cli.main(["status", str(root)]) == 0
+        assert text in capsys.readouterr().out
+    assert cli.main(["status", str(root)]) == 0          # it can't be asked now
+    assert "available" not in capsys.readouterr().out
 
 
 def test_skipped_files_are_listed_once(tmp_path, monkeypatch, capsys, caplog):

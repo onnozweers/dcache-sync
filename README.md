@@ -100,7 +100,14 @@ tray icon needs an extension like AppIndicator (Ubuntu has it already); without
 it, closing the window quits the program.
 
 When a folder is up to date, the Status tab shows how many files and folders are
-synced, and their total size. Skipped files are not included.
+synced, and their total size. Skipped files are not included. It also shows about how
+much space is available in dCache: whatever is least of your quota, the group quota, and
+the poolgroup that the folder writes to. Point at it to see them all. `dcache-sync status`
+shows it too.
+
+* dCache measures the use of quotas every 12 hours by default, so that number lags behind.
+* If the folder writes to several poolgroups, the one with the most space counts.
+  Subfolders that write to another poolgroup, and space tokens, are not taken into account.
 
 You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
 `--netrc`, or as in ADA's own configuration when none is given. dcache-sync
@@ -363,9 +370,9 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 355 tests, no network
+.venv/bin/pytest           # 375 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
 execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
-`state.py` (SQLite), `watch.py`, `cli.py`.
+`state.py` (SQLite), `space.py` (quotas and poolgroups), `watch.py`, `cli.py`.

@@ -24,7 +24,9 @@ from dcache_sync.gui.app import App  # noqa: E402
 from dcache_sync.gui.tray import Tray  # noqa: E402
 from dcache_sync.lock import FolderLock  # noqa: E402
 from dcache_sync.progress import Progress  # noqa: E402
-from dcache_sync.status import Contents, MassDelete, Phase, ProgressInfo, Status  # noqa: E402
+from dcache_sync.status import (  # noqa: E402
+    Contents, Limit, MassDelete, Phase, ProgressInfo, Space, Status,
+)
 from dcache_sync.sync import Syncer  # noqa: E402
 
 from test_status import Remote  # noqa: E402
@@ -185,6 +187,34 @@ def test_contents_are_shown_when_up_to_date(app):
     (folder.root / "sub" / "big").unlink()
     card.pause_button.click()
     assert wait_for(lambda: card.contents.text() == "3 files, 2 folders, 0.0 kB")
+
+
+def test_space_text():
+    status = Status(Phase.IDLE, contents=Contents(1, 1, 1))
+    space = Space((Limit("user", 997_900_000_000, 10**12), Limit("group", 10**13, 10**14),
+                   Limit("poolgroup", 117 * 10**12, 120 * 10**12)))
+    assert texts.space(status, space) == "About 997.9 GB available in dCache (your quota)"
+    assert texts.space(status, None) == "" == texts.space_details(None)
+    assert texts.space(replace(status, phase=Phase.FULL), space)
+    assert not texts.space(replace(status, phase=Phase.OFFLINE), space)
+    assert not texts.space(replace(status, errors=1), space)
+    lines = texts.space_details(space).split("\n")
+    assert lines[0] == "Your quota: 997.9 GB of 1.0 TB available"
+    assert len(lines) == 4 and "many hours" in lines[3]
+    tape = Space((Limit("poolgroups", 0, 10**12),), tape=True)
+    assert texts.space(status, tape) == "No space available in dCache (poolgroups)"
+    assert texts.space_details(tape).endswith("written to tape.")
+
+
+def test_space_is_shown(app):
+    a = app(files=1, start=False)
+    folder, card = a.folders[0], a.window.cards[0]
+    a.remote.space = lambda: Space((Limit("group", 5 * 10**9, 10**12),))
+    folder.start()
+    assert wait_for(lambda: card.space.text() == "About 5.0 GB available in dCache (group quota)")
+    assert not card.space.isHidden() and "Group quota" in card.space.toolTip()
+    folder.pause()
+    assert wait_for(lambda: card.title.text() == "Paused") and card.space.isHidden()
 
 
 def test_progress_is_shown(app):

@@ -14,10 +14,10 @@ from ada.exceptions import AdaAPIError, AdaAuthenticationError
 
 from dcache_sync import outage
 from dcache_sync.config import Config
-from dcache_sync.errors import Stopped
+from dcache_sync.errors import Stopped, StorageFull
 from dcache_sync.progress import Progress
 from dcache_sync.remote import AdaRemote
-from dcache_sync.status import Phase
+from dcache_sync.status import Limit, Phase, Space
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import LocalEvents, Watcher
 
@@ -595,3 +595,46 @@ def test_renew_once_in_a_single_sync(tmp_path, needed):
                 r.syncer.run_until_done(r.watcher.outage)
     finally:
         r.syncer.close()
+
+
+# ---- how much space there is ----
+
+SPACE = Space((Limit("user", 1, 2),))
+
+
+def test_space_is_asked_now_and_then(watching, monkeypatch):
+    remote, asked = Remote(), []
+    remote.space = lambda: asked.append(1) or SPACE
+    w = watching(remote, files=1).start()
+    assert wait_for(lambda: w.watcher.space == SPACE)
+    w.path(1).write_text("x")
+    assert wait_for(lambda: "1.txt" in remote.files) and w.reaches(Phase.IDLE)
+    time.sleep(0.2)
+    assert len(asked) == 1
+    w.watcher._space_next = 0.0
+    w.path(2).write_text("x")
+    assert wait_for(lambda: len(asked) == 2)
+
+
+def test_syncing_does_not_wait_for_the_space(watching):
+    remote, answer = Remote(), threading.Event()
+
+    def space():
+        answer.wait(5)
+        raise ConnectionError("no answer")
+    remote.space = space
+    w = watching(remote, files=1).start()
+    assert w.reaches(Phase.IDLE)
+    w.path(1).write_text("x")
+    assert wait_for(lambda: "1.txt" in remote.files, 3)
+    answer.set()
+    assert wait_for(lambda: not w.watcher._asking_space.is_alive())
+    assert w.watcher.space is None and w.reaches(Phase.IDLE)
+
+
+def test_space_is_asked_at_once_when_it_is_full(watching):
+    remote = Remote()
+    remote.space = lambda: SPACE
+    remote.error = StorageFull("quota")
+    w = watching(remote).start()
+    assert w.reaches(Phase.FULL) and wait_for(lambda: w.watcher.space == SPACE)

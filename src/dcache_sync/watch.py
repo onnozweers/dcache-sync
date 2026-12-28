@@ -32,7 +32,7 @@ from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.outage import Outage, format_duration
 from dcache_sync.planner import UNAVAILABLE
 from dcache_sync.remote import AdaRemote, parallel_map
-from dcache_sync.status import MassDelete, Phase, Problem, ProgressInfo, Status
+from dcache_sync.status import MassDelete, Phase, Problem, ProgressInfo, Space, Status
 from dcache_sync.sync import MassDeleteError, Syncer
 
 logger = logging.getLogger("dcache_sync.watch")
@@ -401,6 +401,8 @@ class Watcher:
     EVENTS_DELAY = (60, 3600)
     #: Mention it if subscribing takes more seconds than this.
     SLOW = 30
+    #: Seconds before asking again how much space there is.
+    SPACE_DELAY = 600
 
     def __init__(self, syncer: Syncer) -> None:
         self.syncer = syncer
@@ -412,6 +414,10 @@ class Watcher:
         #: Called when ``status`` has changed, in the thread of ``run()``.
         self.on_status: Callable[[Status], None] = lambda status: None
         self.status = Status(Phase.STARTING)
+        #: How much more fits in dCache, if we know. Not always up to date.
+        self.space: Optional[Space] = None
+        self._space_next = 0.0
+        self._asking_space: Optional[threading.Thread] = None
         syncer.on_phase = self._on_phase
         self.stopping = threading.Event()
         self._not_paused = threading.Event()
@@ -617,10 +623,39 @@ class Watcher:
                                     self.AUTH_DELAY)
         if kind is Kind.FULL:
             self._set_status(Phase.FULL, str(exc))
+            self._update_space(now=True)
             return self.outage.wait(f"{exc}", "full", self.FULL_DELAY)
         logger.error("Sync round failed: %s", exc)
         self._set_status(Phase.ERROR, str(exc))
         return False
+
+    # ---- space ----
+
+    def _update_space(self, now: bool = False) -> None:
+        """Ask how much space there is, now and then. Another thread does that,
+        because syncing shouldn't wait for it, or fail because of it."""
+        if self._asking_space is not None and self._asking_space.is_alive():
+            return
+        if not now and time.monotonic() < self._space_next:
+            return
+        self._space_next = time.monotonic() + self.SPACE_DELAY
+        self._asking_space = threading.Thread(target=self._ask_space, args=(inherit(),),
+                                              daemon=True, name="dcache-sync-space")
+        self._asking_space.start()
+
+    def _ask_space(self, inherited: Callable[[], None]) -> None:
+        inherited()
+        try:
+            self.space = self.syncer.remote.space()
+        except Exception as exc:
+            logger.debug("Can't ask how much space there is: %s", exc)
+
+    def _stop_asking_space(self) -> None:
+        thread = self._asking_space
+        if thread is not None and thread.is_alive():
+            if isinstance(self.syncer.remote, AdaRemote):
+                hang_up(self.syncer.remote.api._client)
+            thread.join(RemoteEvents.STOP_TIME)
 
     # ---- events ----
 
@@ -717,6 +752,7 @@ class Watcher:
                 self.local_events.stop()
             if job := self._stop_events():
                 job.join(RemoteEvents.STOP_TIME)
+            self._stop_asking_space()
 
     def _run(self) -> None:
         # Start this first, so that no change is missed during the first round.
@@ -766,6 +802,8 @@ class Watcher:
             elif self._subscribing is None and (
                     self.events is None or not self.events.is_alive()):
                 self._update_events()
+            if self.status.phase is Phase.IDLE:
+                self._update_space()
             wall = time.time()
 
     def _wait_for_changes(self, timeout: float) -> list[str]:

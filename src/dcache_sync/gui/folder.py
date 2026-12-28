@@ -18,7 +18,7 @@ from dcache_sync.config import Config
 from dcache_sync.context import set_folder
 from dcache_sync.errors import Kind, classify
 from dcache_sync.lock import AlreadyRunning, FolderLock
-from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Status
+from dcache_sync.status import Activity, MassDelete, Phase, Problem, ProgressInfo, Space, Status
 from dcache_sync.sync import Syncer
 from dcache_sync.watch import Watcher
 
@@ -49,6 +49,8 @@ class Folder(QObject):
         self.status = Status(Phase.STARTING)
         #: Refreshed every second.
         self.progress: Optional[ProgressInfo] = None
+        #: How much more fits in dCache, if we know.
+        self.space: Optional[Space] = None
         #: What could not be synced in the last complete round.
         self.problems: tuple[Problem, ...] = ()
         #: The question that was answered, until something happens with it.
@@ -254,6 +256,7 @@ class Folder(QObject):
         self._look_at_token()
         watcher = self._watcher
         self.progress = watcher.progress if watcher is not None else None
+        self.space = watcher.space if watcher is not None else None
         if self.status.phase is Phase.IDLE:
             pending = watcher is not None and watcher.pending
             if pending != self.status.pending:

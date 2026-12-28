@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional
 from PySide6.QtCore import QCoreApplication
 
 from dcache_sync.progress import format_size
-from dcache_sync.status import MassDelete, Phase, ProgressInfo, Status
+from dcache_sync.status import MassDelete, Phase, ProgressInfo, Space, Status
 
 if TYPE_CHECKING:
     from dcache_sync.macaroon import Macaroon
@@ -93,6 +93,37 @@ def contents(status: Status) -> str:
         tr("{number} file(s)", found.files, number=f"{found.files:,}"),
         tr("{number} folder(s)", found.folders, number=f"{found.folders:,}"),
         format_size(found.size)])
+
+
+def space(status: Status, found: Optional[Space]) -> str:
+    """How much more fits in dCache; only if it is up to date, or full."""
+    if found is None or not (contents(status) or status.phase is Phase.FULL):
+        return ""
+    limit = found.tightest
+    what = {"user": tr("your quota"), "group": tr("group quota"),
+            "poolgroup": tr("poolgroup"), "poolgroups": tr("poolgroups")}[limit.kind]
+    if not limit.available:
+        return tr("No space available in dCache ({what})", what=what)
+    return tr("About {size} available in dCache ({what})",
+              size=format_size(limit.available), what=what)
+
+
+def space_details(found: Optional[Space]) -> str:
+    """All limits that we know."""
+    if found is None:
+        return ""
+    names = {"user": tr("Your quota"), "group": tr("Group quota"),
+             "poolgroup": tr("Poolgroup"), "poolgroups": tr("Poolgroups")}
+    lines = [tr("{what}: {size} of {total} available", what=names[limit.kind],
+                size=format_size(limit.available), total=format_size(limit.total))
+             for limit in found.limits]
+    kinds = {limit.kind for limit in found.limits}
+    if kinds & {"user", "group"}:
+        lines.append(tr("It can take many hours before dCache counts new or deleted "
+                        "files for a quota."))
+    if found.tape and kinds - {"user", "group"}:
+        lines.append(tr("The poolgroup gets space again when files have been written to tape."))
+    return "\n".join(lines)
 
 
 def macaroon(found: Macaroon, urgent: bool, now: float) -> str:

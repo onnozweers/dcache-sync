@@ -26,6 +26,7 @@ from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.limiter import Limits
 from dcache_sync.models import Entry, Snapshot, parent_of
+from dcache_sync.status import Space
 
 if TYPE_CHECKING:
     from dcache_sync.state import Uploads
@@ -141,6 +142,10 @@ class Remote(ABC):
     def renew_login(self) -> bool:
         """After dCache refused the credentials: whether we got new ones."""
         return False
+
+    def space(self) -> Optional[Space]:
+        """How much more fits in dCache, if that is known."""
+        return None
 
     def is_online(self) -> bool:
         """Whether dCache answers. (Rejecting us is also an answer.)"""
@@ -551,6 +556,11 @@ class AdaRemote(Remote):
 
         auth = self.client.auth
         return isinstance(auth, AgentToken) and auth.renew()
+
+    def space(self) -> Optional[Space]:
+        from dcache_sync.space import ask
+
+        return ask(self)
 
     def abort_transfers(self) -> None:
         # Without the lock: webdav() may hold it while it waits for dCache.

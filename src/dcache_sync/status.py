@@ -76,6 +76,30 @@ class Contents:
 
 
 @dataclass(frozen=True)
+class Limit:
+    """One thing that limits how much fits in dCache."""
+
+    #: "user" or "group" (quotas), "poolgroup", or "poolgroups" if there are more.
+    kind: str
+    #: In bytes.
+    available: int
+    total: int
+
+
+@dataclass(frozen=True)
+class Space:
+    """How much more fits in dCache, about. Has at least one limit."""
+
+    limits: tuple[Limit, ...]
+    #: Files go to tape. Then a poolgroup gets space again by itself.
+    tape: bool = False
+
+    @property
+    def tightest(self) -> Limit:
+        return min(self.limits, key=lambda limit: limit.available)
+
+
+@dataclass(frozen=True)
 class Status:
     phase: Phase
     #: The error, for OFFLINE, AUTH, FULL and ERROR.
