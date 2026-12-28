@@ -7,12 +7,23 @@ REST API and a WebDAV door directly, through
 
 ![The Status tab: one folder is up to date, another one is being downloaded](docs/status-tab.png)
 
-**Status: prototype.** The sync engine is tested against an
-in-memory stand-in that behaves like dCache where it matters, and the
-Ada adapter against recorded-style API responses. Both the sync and watch
-modes have been tried on a dCache test server (a `master` snapshot, December
-2026), and about 500 GB was synced with a production dCache, but it is not yet
-in daily use. See "Checked on a real dCache" below.
+* Works in the background, with a window and a tray icon, or from the command line.
+* Uploads and downloads only what has changed. Renaming a file doesn't transfer it again.
+* Notices changes on both sides, mostly within seconds.
+* Is careful with your data: it verifies checksums, keeps both versions after a conflict,
+  and asks before it deletes many files.
+* Logs in with oidc-agent, a macaroon, or a user name and password (`.netrc`).
+* Goes on by itself after the network or dCache was away.
+
+**Status: prototype.** dcache-sync is tested against real dCache systems: during
+development against a live test server that runs a snapshot of dCache's `master`
+branch, and regularly against a production dCache that runs version 11.2, the current
+golden release. About 500 GB was synced with the latter. See "Checked on a real dCache"
+below. There are also automated tests, which need no dCache: they use an in-memory
+stand-in and imitated API responses. dcache-sync is not yet in daily use.
+
+**Please test dcache-sync thoroughly before you use it with production data.** See
+[Safety](#safety).
 
 ## Installation
 
@@ -66,24 +77,24 @@ local changes at once; without it, `watch` scans the local folder every 30 s.
 For `--tokenclient`, use `[watch,oidc-agent]`.
 
 To update, run the same `pip install` command. Without `--force-reinstall`, pip
-keeps an older dcache-sync that has the same version number.
+keeps an older dcache-sync that has the same version number. To uninstall it:
 
-`dcache-sync --version` shows for example `0.3.0 (7b604f4)`: the number, and the
+```
+rm ~/.local/bin/dcache-sync
+rm -r ~/.local/share/dcache-sync
+```
+
+### Which version
+
+`dcache-sync --version` shows for example `0.3.1 (8838bae)`: the number, and the
 commit on GitHub. You also find it at the top of the Settings tab, and in the log
 at every start.
 
 ## Usage
 
-```
-dcache-sync init ~/dCache /pnfs/example.org/data/users/alice/sync \
-       --api https://dcache.example.org:3880/api/v1 --tokenclient surf --create
-dcache-sync status ~/dCache                 # dry run: what would happen
-dcache-sync sync ~/dCache                   # one round
-dcache-sync watch ~/dCache                  # keep syncing
-```
+### The window
 
-There is also a window with a tray icon. Start it from the menu, or with
-`dcache-sync-gui`.
+Start it from the menu, or with `dcache-sync-gui`.
 
 "Add folder" sets up a folder, like `init`, and shows what the first sync will do
 before it starts. "Browse" looks for the folder in dCache, starting in your home
@@ -93,43 +104,55 @@ can be added too: `dcache-sync-gui ~/dCache`.
 The Activity tab shows what was synced, and what could not be synced and why. You
 get a notification for a conflict, a rejected login, a full disk or quota, and
 when many files would be deleted; then you can delete or restore them. When a problem
-is over, its notification disappears. The log is
-also kept in `~/.local/state/dcache-sync/gui.log`.
+is over, its notification disappears. The log is also kept in
+`~/.local/state/dcache-sync/gui.log`.
 
-It does the same as `watch`, so don't run both. Syncing goes on when you close the
+The window does the same as `watch`, so don't run both. Syncing goes on when you close the
 window, and stops when you choose Quit in the menu of the tray icon. On GNOME, a
 tray icon needs an extension like AppIndicator (Ubuntu has it already); without
 it, closing the window quits the program.
 
 When a folder is up to date, the Status tab shows how many files and folders are
-synced, and their total size. Skipped files are not included. It also shows about how
-much space is available in dCache: whatever is least of your quota, the group quota, and
-the poolgroup that the folder writes to. Point at it to see them all. `dcache-sync status`
-shows it too.
+synced, and their total size. Skipped files are not included.
+
+It also shows about how much space is available in dCache, and what limits it: your
+quota, the group quota, or the poolgroup that the folder writes to. Point at it with the
+mouse to see them all. `dcache-sync status` shows the tightest limit too.
 
 * dCache measures the use of quotas every 12 hours by default, so that number lags behind.
 * If the folder writes to several poolgroups, the one with the most space counts.
   Subfolders that write to another poolgroup, and space tokens, are not taken into account.
 
-You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
-`--netrc`, or as in ADA's own configuration when none is given. dcache-sync
-stores only *how* to authenticate, never the token (except a macaroon that you
-paste in the window). For `watch`, oidc-agent is the best choice: its
-tokens are renewed. If dCache refuses a token, dcache-sync asks for a new one, and only
-tells you if that is refused too.
+### The commands
 
-If you log in with an oidc-agent account, dcache-sync starts oidc-agent if it
-isn't running. (With another way to log in, it doesn't.) If the account is not
-loaded, for instance after a restart of the computer, oidc-agent asks for its password
-(this needs the package `oidc-agent-desktop`). It asks once; if you cancel that,
-click "Log in…" in the window when you are ready, or load the account in a
-terminal:
+```
+dcache-sync init ~/dCache /pnfs/example.org/data/users/alice/sync \
+       --api https://dcache.example.org:3880/api/v1 --tokenclient surf --create
+dcache-sync status ~/dCache                 # dry run: what would happen
+dcache-sync sync ~/dCache                   # one round
+dcache-sync watch ~/dCache                  # keep syncing
+```
+
+### Logging in
+
+In the window, you choose how to log in when you add a folder. `dcache-sync init` has
+options for it: `--tokenclient` (oidc-agent), `--tokenfile` (a macaroon or another token)
+and `--netrc`. Without these, it does what ADA's own configuration says. dcache-sync
+stores only *how* to log in, never the token (except a macaroon that you paste in the
+window).
+
+**oidc-agent.** Tokens are renewed automatically. If dCache refuses a token, dcache-sync
+asks for a new one, and only tells you if that is refused too. dcache-sync starts
+oidc-agent if it isn't running. (With another way to log in, it doesn't.) If the account
+is not loaded, for instance after a restart of the computer, oidc-agent asks for its
+password (this needs the package `oidc-agent-desktop`). It asks once; if you cancel that,
+click "Log in…" in the window when you are ready, or load the account in a terminal:
 
     eval $(oidc-agent-service use)
     oidc-add myaccount
 
-If you don't have an account, a data manager who has one can give you a macaroon
-for a folder that exists already:
+**Macaroon.** If you don't have an account, a data manager who has one can give you a
+macaroon for a folder that exists already:
 
     ada-cli --netrc --api https://dcache.example.org:3880/api/v1 \
         getmacaroon /pnfs/example.org/data/project/alice \
@@ -144,9 +167,9 @@ for a folder that exists already:
   moves between networks needs a range that includes them all.
 * With `--chroot`, the folder is called `/` in dcache-sync.
 
-Send the file (`alice.conf`) through a private channel, because anyone who has it can
-use it, together with the address of the API. In the window, choose "Macaroon or other
-token in a file", and paste the macaroon or choose the file. Or use
+Send the file (`alice.conf`) through a private channel, because anyone who
+has it can use it, together with the address of the API. In the window, choose "Macaroon
+or other token in a file", and paste the macaroon or choose the file. Or use
 `--tokenfile alice.conf` (`chmod 600` it first).
 
 The Status tab shows until when the macaroon is valid. The window warns a week and a
@@ -157,12 +180,15 @@ no restart is needed. dcache-sync refuses a macaroon that doesn't fit the folder
 before using it. A pasted macaroon is kept in `~/.config/dcache-sync/macaroons`, in a
 file that only you can read.
 
+### Speed and other settings
+
 You can limit the speed of uploads and downloads. In the window (Settings tab),
 all folders share the limit, and a change works at once. The commands use
 `upload_limit` and `download_limit` in `config.json` of the folder instead, in kB/s.
 
-The settings live in `<folder>/.dcache-sync/config.json` (safety limits,
-ignore patterns, poll intervals, optional remote trash folder).
+The other settings are in `<folder>/.dcache-sync/config.json`: safety limits, ignore
+patterns, poll intervals and an optional trash folder in dCache. The Settings tab has
+the most important ones. [`config.py`](src/dcache_sync/config.py) explains them all.
 
 ## How it works
 
@@ -201,13 +227,28 @@ takes, and tries at once after a local change or after the computer has slept.
 * An error for one file that may be temporary: tried again after 10 s, 1 min and
   5 min (`watch`: after 10 s, and then in a next round). Other files go on.
 * Local disk, quota or pools full: `sync` stops, `watch` tries every 15 minutes.
-* Credentials rejected: `sync` stops, `watch` tries every 5 minutes.
+* Credentials rejected: with oidc-agent, a new token is tried first. If that is
+  rejected too, `sync` stops, and `watch` tries every 5 minutes.
 
 **One at a time.** `sync` and `watch` lock the folder, so a second one on the
 same computer stops at once. The lock disappears with the process, also after a
 crash. Several computers can sync with the same dCache folder.
 
 ## Safety
+
+Please test dcache-sync thoroughly before you use it with production data:
+
+* Start with a test folder, or with a copy of your data.
+* Look at what the first sync will do: `dcache-sync status` shows it without changing
+  anything, and so does the window when you add a folder.
+* A sync is not a backup: what you delete on one side is deleted on the other side too.
+  In dCache that is permanent, because dCache has no undelete. But dcache-sync can move
+  the files to a trash folder in dCache instead. Set it in the window (Settings
+  tab, "Trash folder in dCache"), or as `remote_trash` in
+  `<folder>/.dcache-sync/config.json`. The folder must exist already,
+  and be outside the synced folder.
+
+What dcache-sync does to protect your data:
 
 * **Never overwrite, never lose a version.** Changed on both sides →
   the local version is renamed `name (conflict <date> <host>).ext`, and
@@ -222,13 +263,14 @@ crash. Several computers can sync with the same dCache folder.
   place. Downloads go to `.dcache-sync/tmp`, are checked against dCache's
   checksum, then moved into place.
 * **Mass-delete guard.** A round that would delete more than 50 files,
-  or more than 30% of all files, is refused until you run
-  `dcache-sync sync --allow-mass-delete`.
+  or more than 30% of all files (if there are at least 20), is refused. The window
+  asks whether to delete or restore them; in a terminal, run
+  `dcache-sync sync --allow-mass-delete` to delete them.
 * **Missing ≠ deleted.** A missing local folder (e.g. an unmounted disk),
   a missing remote folder, or a directory that can't be listed (network,
   permissions) is never read as "everything deleted".
-* **Local deletions go to `.dcache-sync/trash/<date>/`.** In dCache you can
-  set `remote_trash` to a folder outside the synced one.
+* **Local deletions go to `.dcache-sync/trash/<date>/`.** For deletions in dCache, you
+  can choose a trash folder; see above.
 * **Tape.** Files that are only on tape (NEARLINE) are never downloaded,
   so dcache-sync never triggers staging one file at a time. They are reported
   as skipped: `status` and `dcache-sync -v sync` list them all, `sync` and
@@ -243,9 +285,9 @@ crash. Several computers can sync with the same dCache folder.
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
 * No selective sync yet.
-* Progress is a log line every 10 seconds in the first minute, and then every
-  minute (`progress_interval` in `config.json`).
-  The remaining time is an estimate. It takes into account that a small file
+* The commands show their progress as a log line every 10 seconds in the first
+  minute, and then every minute (`progress_interval` in `config.json`).
+* The remaining time is an estimate. It takes into account that a small file
   is also some work, but it is rough until some files have been transferred.
 * A transfer is broken off when the server sends nothing for 15 minutes
   (`stall_timeout` in `config.json`), and then tried again. After an upload,
@@ -262,8 +304,8 @@ crash. Several computers can sync with the same dCache folder.
 
 ## Checked on a real dCache
 
-On a test server running a `master` snapshot, December 2026, with a netrc
-login:
+On a test server running a `master` snapshot, December 2026, mostly with a
+netrc login:
 
 * A directory listing includes the checksums of all children.
 * Changes in dCache arrive within seconds. The subscription must say which
@@ -273,6 +315,8 @@ login:
   scan takes about 10 s and subscribing 23 s, with 8 requests at a time
   (`api_concurrency` in `config.json`). `watch` scans twice when it starts, so
   it takes about 45 s to settle. After that it only lists folders that change.
+* The source code of dCache: about 4200 files in 1700 folders, 520 MB. Uploading,
+  downloading, and restoring all files after they had been deleted.
 * 1000 files of 10 kB, with 1, 4 or 8 transfers at a time: uploading took 322,
   55 and 31 s, downloading 262, 45 and 26 s. With files of 250 MB the network
   was the limit, at about 11 MB/s. So 8 files of up to 1 MB are transferred at a
@@ -322,7 +366,7 @@ after 3 seconds.
 
 Still to check:
 
-1. Trees with many more than 2000 folders or 1000 files.
+1. Trees with many more than 2000 folders or 4000 files.
 2. A laptop that sleeps during a transfer, or while files change in dCache.
 3. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
@@ -365,16 +409,27 @@ about adding event commands.
 7. **A transfer can hang forever.** `WebdavClient` has no time limit for
    waiting for an answer (`read=None`), so a connection that silently dies is
    never noticed. The layer of point 6 sets one.
-8. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
+8. **Space and quotas.** `poolgroups_for_path` also returns poolgroups that are only
+   for reading (the link has write preference 0). `quota` looks at your primary group,
+   but in a folder with the setgid bit, new files count for the group of the folder.
+9. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
    which also hides network and auth errors.
 
 ## Development
+
+With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
 .venv/bin/pytest           # 375 tests, no network
 ```
 
-Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful
-execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
-`state.py` (SQLite), `space.py` (quotas and poolgroups), `watch.py`, `cli.py`.
+Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
+`progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py`
+(careful execution), `localfs.py`, `remote.py` (`Remote` interface + `AdaRemote`),
+`agent.py` (oidc-agent), `macaroon.py`, `space.py` (quotas and poolgroups),
+`state.py` (SQLite), `watch.py`, `cli.py`.
+
+## License
+
+[GPL-3.0](LICENSE)

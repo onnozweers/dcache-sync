@@ -217,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--api", help="dCache REST API URL (default: from ada.conf)")
     auth = p.add_mutually_exclusive_group()
     auth.add_argument("--tokenfile", help="file with a macaroon or OIDC token")
-    auth.add_argument("--tokenclient", help="oidc-agent account (recommended: tokens are renewed)")
+    auth.add_argument("--tokenclient", help="oidc-agent account (tokens are renewed automatically)")
     auth.add_argument("--netrc", nargs="?", const="", help="netrc file (default ~/.netrc)")
     p.add_argument("--door", help="WebDAV door URL (default: found automatically)")
     p.add_argument("--create", action="store_true", help="create the dCache folder if needed")
