@@ -18,7 +18,7 @@ from fake_remote import FakeRemote
 def env(tmp_path):
     root = tmp_path / "dcache-sync"
     root.mkdir()
-    cfg = Config(remote_root="/pnfs/example.org/home/alice/dcache-sync", settle_time=0)
+    cfg = Config(remote_root="/pnfs/example.org/home/homer/dcache-sync", settle_time=0)
     cfg.save(root)
     remote = FakeRemote()
     syncer = Syncer(root, cfg, remote)

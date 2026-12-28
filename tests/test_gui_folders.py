@@ -48,7 +48,7 @@ def many(tmp_path, monkeypatch):
         if config.remote_root not in remotes:
             remotes[config.remote_root] = Remote()
         remote = remotes[config.remote_root]
-        remote.username = lambda: "alice"
+        remote.username = lambda: "homer"
         if config.remote_root == "/new" and not remote.calls:
             remote.dirs.clear()
         return remote
@@ -173,7 +173,7 @@ def test_add_a_folder(many, tmp_path):
     d = fill(a, local, "data/")
     assert d.login.api.text() == "https://x/api/v1"     # as for the other folder
     d.login.test_button.click()
-    assert wait_for(lambda: d.login.result.text() == "Logged in as alice.")
+    assert wait_for(lambda: d.login.result.text() == "Logged in as homer.")
     d.next_button.click()
     assert wait_for(lambda: d.pages.currentIndex() == 1)
     assert "1 file will be uploaded (0.0 kB)." in d.summary.text()

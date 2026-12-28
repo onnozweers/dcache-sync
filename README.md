@@ -126,7 +126,7 @@ mouse to see them all. `dcache-sync status` shows the tightest limit too.
 ### The commands
 
 ```
-dcache-sync init ~/dCache /pnfs/example.org/data/users/alice/sync \
+dcache-sync init ~/dCache /pnfs/example.org/data/users/homer/sync \
        --api https://dcache.example.org:3880/api/v1 --tokenclient surf --create
 dcache-sync status ~/dCache                 # dry run: what would happen
 dcache-sync sync ~/dCache                   # one round
@@ -155,9 +155,9 @@ click "Log in…" in the window when you are ready, or load the account in a ter
 macaroon for a folder that exists already:
 
     ada-cli --netrc --api https://dcache.example.org:3880/api/v1 \
-        getmacaroon /pnfs/example.org/data/project/alice \
+        getmacaroon /pnfs/example.org/data/project/homer \
         --permissions DOWNLOAD,UPLOAD,DELETE,MANAGE,LIST \
-        --duration 7d --ip 192.0.2.0/24 --output tokenfile alice
+        --duration 7d --ip 192.0.2.0/24 --output tokenfile tokenfile_homer
 
 * All these permissions are needed.
 * A macaroon can't be renewed, only replaced by a new one. How long it can be
@@ -167,10 +167,10 @@ macaroon for a folder that exists already:
   moves between networks needs a range that includes them all.
 * With `--chroot`, the folder is called `/` in dcache-sync.
 
-Send the file (`alice.conf`) through a private channel, because anyone who
+Send the file (`tokenfile_homer.conf`) through a private channel, because anyone who
 has it can use it, together with the address of the API. In the window, choose "Macaroon
 or other token in a file", and paste the macaroon or choose the file. Or use
-`--tokenfile alice.conf` (`chmod 600` it first).
+`--tokenfile tokenfile_homer.conf` (`chmod 600` it first).
 
 The Status tab shows until when the macaroon is valid. The window warns a week and a
 day before it expires (or halfway, if it is valid for less than two weeks), so that

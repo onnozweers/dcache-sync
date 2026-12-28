@@ -32,7 +32,7 @@ DEFAULT_IGNORE = [
 
 @dataclass
 class Config:
-    #: Absolute dCache path of the remote folder, e.g. ``/pnfs/.../home/alice/dcache-sync``.
+    #: Absolute dCache path of the remote folder, e.g. ``/pnfs/.../home/homer/dcache-sync``.
     remote_root: str
     #: dCache REST API URL. None: use Ada's own configuration (ada.conf, $ada_api).
     api: Optional[str] = None

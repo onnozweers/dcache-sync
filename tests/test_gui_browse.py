@@ -33,10 +33,10 @@ class Forbidden(Exception):
 def dcache():
     remote = FakeRemote()
     for name in ("b", "A", "c d", "b/deep"):
-        remote.write(f"users/alice/{name}/file", b"x")
-    remote.write("users/alice/file.txt", b"x")
+        remote.write(f"users/homer/{name}/file", b"x")
+    remote.write("users/homer/file.txt", b"x")
     remote.write("users/bob/secret", b"x")
-    remote.home = lambda: "/users/alice"
+    remote.home = lambda: "/users/homer"
     folders = remote.folders
 
     def careful(rel):
@@ -69,27 +69,27 @@ def names(d):
 
 def test_look_around(choose):
     d = choose()
-    assert d.path == "/users/alice" and names(d) == ["A", "b", "c d"]    # no files
+    assert d.path == "/users/homer" and names(d) == ["A", "b", "c d"]    # no files
     assert not d.home_button.isEnabled()
     d.list.setCurrentRow(1)
-    assert d.target == "/users/alice/b" and d.target in d.message.text()
+    assert d.target == "/users/homer/b" and d.target in d.message.text()
     QTest.keyClick(d.list, Qt.Key.Key_Return)                # opens it, and that's all
-    assert wait_for(lambda: d.path == "/users/alice/b") and d.isVisible()
-    assert names(d) == ["deep"] and d.target == "/users/alice/b"
-    for path in ("/users/alice", "/users", "/"):
+    assert wait_for(lambda: d.path == "/users/homer/b") and d.isVisible()
+    assert names(d) == ["deep"] and d.target == "/users/homer/b"
+    for path in ("/users/homer", "/users", "/"):
         d.up_button.click()
         assert wait_for(lambda: d._job is None) and d.path == path
     assert not d.up_button.isEnabled() and not d.choose_button.isEnabled()
     d.list.setCurrentRow(0)
     assert d.target == "/users" and d.choose_button.isEnabled()
     d.home_button.click()
-    assert wait_for(lambda: d.path == "/users/alice")
+    assert wait_for(lambda: d.path == "/users/homer")
     d.choose_button.click()
-    assert d.chosen == "/users/alice" and not d.new and not d.isVisible()
+    assert d.chosen == "/users/homer" and not d.new and not d.isVisible()
 
 
 @pytest.mark.parametrize("start, path", [
-    ("/users/alice/b/", "/users/alice/b"), ("users/alice/not/there", "/users/alice"),
+    ("/users/homer/b/", "/users/homer/b"), ("users/homer/not/there", "/users/homer"),
     ("/users/bob", "/users"), ("/", "/")])
 def test_start_at_what_was_filled_in(choose, start, path):
     assert choose(start).path == path
@@ -105,7 +105,7 @@ def test_folder_that_you_may_not_open(choose):
     d = choose("/users")
     d.open("/users/bob")
     assert wait_for(lambda: d._job is None)
-    assert d.path == "/users" and "denied" in d.message.text() and names(d) == ["alice", "bob"]
+    assert d.path == "/users" and "denied" in d.message.text() and names(d) == ["bob", "homer"]
     d.open("/gone")
     assert wait_for(lambda: d._job is None) and "no folder '/gone'" in d.message.text()
 
@@ -125,11 +125,11 @@ def test_new_folder(choose, dcache):
         d.make(wrong)
         assert d.isVisible() and "can't be the name" in d.message.text()
     d.make(" mine ")
-    assert (d.chosen, d.new) == ("/users/alice/mine", True)
-    assert "users/alice/mine" not in dcache.dirs             # not yet
+    assert (d.chosen, d.new) == ("/users/homer/mine", True)
+    assert "users/homer/mine" not in dcache.dirs             # not yet
     d = choose()
     d.make("b")
-    assert (d.chosen, d.new) == ("/users/alice/b", False)
+    assert (d.chosen, d.new) == ("/users/homer/b", False)
 
 
 def test_close_while_loading(choose, dcache):
@@ -140,28 +140,28 @@ def test_close_while_loading(choose, dcache):
     job = d._job
     d.reject()
     gate.set()
-    assert job.forgotten and d.path == "/users/alice"
+    assert job.forgotten and d.path == "/users/homer"
 
 
 def test_in_the_dialog_for_adding(many, tmp_path):           # noqa: F811
     a = many("one")
     whole = a.connect(Config(remote_root="/"))
-    whole.write("users/alice/x/file", b"x")
-    whole.home = lambda: "/users/alice"
+    whole.write("users/homer/x/file", b"x")
+    whole.home = lambda: "/users/homer"
     d = fill(a, tmp_path / "mine", "")
     d.login.api.setText("http://x")
     d.browse_remote.click()
     assert "https://" in d.hint.text()
     d.login.api.setText("https://x/api/v1")
     d.browse_remote.click()
-    assert wait_for(lambda: d.chooser.path == "/users/alice")
+    assert wait_for(lambda: d.chooser.path == "/users/homer")
     d.chooser.make("new")
-    assert d.remote.text() == "/users/alice/new" and d.create.isChecked()
-    d.remote.setText("/users/alice/x")
+    assert d.remote.text() == "/users/homer/new" and d.create.isChecked()
+    d.remote.setText("/users/homer/x")
     d.browse_remote.click()
-    assert wait_for(lambda: d.chooser.path == "/users/alice/x")
+    assert wait_for(lambda: d.chooser.path == "/users/homer/x")
     d.chooser.choose_button.click()
-    assert d.remote.text() == "/users/alice/x" and not d.create.isChecked()
+    assert d.remote.text() == "/users/homer/x" and not d.create.isChecked()
     d.local.setText(str(tmp_path / "one"))                   # set up before
     d.reject()
 
@@ -174,10 +174,10 @@ def test_ada():
         return {"fileType": "DIR", "children": [{"fileName": "d", "fileType": "DIR"},
                                                 {"fileName": "f", "fileType": "REGULAR"}]}
     client = SimpleNamespace(_api=SimpleNamespace(get=get), auth=None,
-                             whoami=lambda: SimpleNamespace(home="/users/alice"))
+                             whoami=lambda: SimpleNamespace(home="/users/homer"))
     remote = AdaRemote(client, "/")
     assert remote.folders("") == ["d"] and remote.folders("a/b") == ["d"]
     assert calls == [("namespace/%2F", {"children": "true"}),
                      ("namespace/%2Fa%2Fb", {"children": "true"})]
-    assert remote.home() == "/users/alice"
+    assert remote.home() == "/users/homer"
     assert setup.parent("/a/b") == "/a" and setup.parent("/a") == "/" == setup.parent("/")

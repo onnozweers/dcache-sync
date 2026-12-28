@@ -9,7 +9,7 @@ import pytest
 
 from dcache_sync.remote import AdaRemote, RemoteNotFound
 
-ROOT = "/pnfs/example.org/data/alice/dcache-sync"
+ROOT = "/pnfs/example.org/data/homer/dcache-sync"
 
 
 class FakeAPI:

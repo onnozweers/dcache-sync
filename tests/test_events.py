@@ -13,7 +13,7 @@ from ada.exceptions import AdaNotFoundError
 from dcache_sync.remote import AdaRemote
 from dcache_sync.watch import FULL, RemoteEvents
 
-ROOT = "/pnfs/example.org/data/alice/box"
+ROOT = "/pnfs/example.org/data/homer/box"
 
 
 class FakeEventsAPI:

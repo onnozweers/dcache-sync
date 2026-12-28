@@ -46,7 +46,7 @@ def files(folder: Path) -> list[Path]:
 def test_find_a_macaroon_in_what_was_pasted():
     token = make(before(3600), "path:/data", ALL)
     for text in (token, f"\n  {token}\n", token[:70] + "\n" + token[70:],
-                 f"[alice]\ntype = webdav\nurl = https://x\nbearer_token = {token}\n",
+                 f"[homer]\ntype = webdav\nurl = https://x\nbearer_token = {token}\n",
                  f"https://dcache.example.org/data?authz={token}"):
         assert macaroon.find(text) == token
     for text in ("", "hello", token[:-20], "https://dcache.example.org/data", "bearer_token = "):
@@ -59,9 +59,9 @@ def test_saving_keeps_the_rest_of_the_file(tmp_path):
     one, two = make(ALL), make("path:/x", ALL)
     macaroon.save(str(path), one)
     assert path.read_text() == one + "\n" and stat.S_IMODE(path.stat().st_mode) == 0o600
-    path.write_text(f"[alice]\nurl = https://x\nbearer_token = {one}\nvendor = other\n")
+    path.write_text(f"[homer]\nurl = https://x\nbearer_token = {one}\nvendor = other\n")
     macaroon.save(str(path), two)
-    assert path.read_text() == f"[alice]\nurl = https://x\nbearer_token = {two}\nvendor = other\n"
+    assert path.read_text() == f"[homer]\nurl = https://x\nbearer_token = {two}\nvendor = other\n"
     assert macaroon.load(str(path)).path == "/x" and files(path.parent) == [path]
     assert macaroon.load(str(tmp_path)) is None and macaroon.load("/none") is None
 
@@ -111,7 +111,7 @@ def test_add_a_folder_with_a_pasted_macaroon(many, tmp_path, config_home):  # no
     paste(d, make(before(7200), "path:/data", ALL))           # changed their mind
     assert d.remote.text() == "/data" and len(files(config_home)) == 2
     d.login.test_button.click()
-    assert wait_for(lambda: "macaroon from alice. It is valid until" in d.login.result.text())
+    assert wait_for(lambda: "macaroon from homer. It is valid until" in d.login.result.text())
     d.next_button.click()
     assert wait_for(lambda: d.pages.currentIndex() == 1)
     d.start_button.click()

@@ -1,6 +1,6 @@
 """The ``dcache-sync`` command.
 
-    dcache-sync init   ~/dCache /pnfs/example.org/data/users/alice/sync --tokenclient surf
+    dcache-sync init   ~/dCache /pnfs/example.org/data/users/homer/sync --tokenclient surf
     dcache-sync status ~/dCache       # what would happen (dry run)
     dcache-sync sync   ~/dCache       # one sync round
     dcache-sync watch  ~/dCache       # keep syncing
@@ -213,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("init", help="connect a local folder to a dCache folder")
     p.add_argument("local", help="local folder (created if missing)")
-    p.add_argument("remote", help="dCache folder, e.g. /pnfs/example.org/data/alice/dcache-sync")
+    p.add_argument("remote", help="dCache folder, e.g. /pnfs/example.org/data/homer/dcache-sync")
     p.add_argument("--api", help="dCache REST API URL (default: from ada.conf)")
     auth = p.add_mutually_exclusive_group()
     auth.add_argument("--tokenfile", help="file with a macaroon or OIDC token")

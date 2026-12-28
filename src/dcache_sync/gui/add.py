@@ -59,7 +59,7 @@ class AddDialog(QDialog):
         self.login = LoginFields(connect)
         self.login.config = self._config
         self.remote = QLineEdit()
-        self.remote.setPlaceholderText("/pnfs/example.org/data/alice/sync")
+        self.remote.setPlaceholderText("/pnfs/example.org/data/homer/sync")
         self.browse_remote = QPushButton(tr("Browse…"))
         self.browse_remote.clicked.connect(self._browse_remote)
         remote_row = QHBoxLayout()
