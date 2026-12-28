@@ -419,9 +419,10 @@ def ask_finish(parent: Optional[QWidget], folders: list[Folder], proceed: Callab
         "from the beginning next time."))
     finish = box.addButton("", QMessageBox.ButtonRole.AcceptRole)
     now = box.addButton(tr("Stop now"), QMessageBox.ButtonRole.DestructiveRole)
-    cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+    # Not "Cancel": that could mean the transfers.
+    go_on = box.addButton(tr("Keep syncing"), QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(finish)
-    box.setEscapeButton(cancel)
+    box.setEscapeButton(go_on)
 
     def update() -> None:
         files, seconds = left()

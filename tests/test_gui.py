@@ -312,7 +312,7 @@ def test_pausing_before_it_has_started(app):
 
 # ---- finishing the current files ----
 
-@pytest.mark.parametrize("answer", ["Finish 2 files", "Stop now", "Cancel"])
+@pytest.mark.parametrize("answer", ["Finish 2 files", "Stop now", "Keep syncing"])
 def test_question_when_quitting(app, answer):
     a = app(files=6, start=False)
     a.remote.hang = True
@@ -325,7 +325,7 @@ def test_question_when_quitting(app, answer):
     if answer == "Stop now":
         assert wait_for(lambda: a.quits) and not a.remote.files
         return
-    if answer == "Cancel":
+    if answer == "Keep syncing":
         assert not a.folders[0].finishing and a.folders[0].status.phase is Phase.SYNCING
         a.remote.finish.set()
         assert wait_for(lambda: len(a.remote.files) == 6 and not a.quits)
