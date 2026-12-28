@@ -79,7 +79,14 @@ def conflict_name(rel: str, when: Optional[datetime] = None) -> str:
     return str(p.with_name(name))
 
 
+class StillChanging(Exception):
+    """The file is changed while we read it."""
+
+
 class LocalFS:
+    #: While reading a file, look this often (in seconds) whether it changes.
+    LOOK = 1.0
+
     def __init__(self, root: Path, ignore: Ignore, settle_time: float = 2.0,
                  progress_interval: float = 0) -> None:
         self.root = root
@@ -105,7 +112,8 @@ class LocalFS:
 
     def scan(self, state: State) -> Snapshot:
         """Walk the folder. Checksums come from the cache when a file's
-        size, mtime and inode are unchanged; otherwise it is read."""
+        size, mtime and inode are unchanged; otherwise it is read, unless it is
+        probably still being written."""
         if not self.meta.is_dir():
             # The folder is gone or replaced (e.g. an unmounted disk).
             # Treating that as "everything deleted" would wipe the remote.
@@ -114,19 +122,17 @@ class LocalFS:
                 "directory. Is the disk mounted? Nothing was synced."
             )
         snap = Snapshot()
-        now = time.time()
         with Progress("Reading local files for checksums:", self.progress_interval,
                       kind="read") as progress:
             self.progress = progress
             try:
-                self._walk("", snap, state, now, progress)
+                self._walk("", snap, state, progress)
             finally:
                 self.progress = None
         state.forget_cache({p for p, e in snap.entries.items() if not e.is_dir})
         return snap
 
-    def _walk(self, rel_dir: str, snap: Snapshot, state: State, now: float,
-              progress: Progress) -> None:
+    def _walk(self, rel_dir: str, snap: Snapshot, state: State, progress: Progress) -> None:
         try:
             with os.scandir(self.abs(rel_dir)) as it:
                 children = list(it)
@@ -134,10 +140,6 @@ class LocalFS:
             logger.warning("Cannot read local folder '%s': %s", rel_dir or ".", exc)
             snap.failed.add(rel_dir)
             return
-
-        def on_bytes(n: int) -> None:
-            self._check_cancelled()
-            progress.add(n)
 
         for child in children:
             self._check_cancelled()
@@ -155,34 +157,66 @@ class LocalFS:
                 continue
             if child.is_dir(follow_symlinks=False):
                 snap.entries[rel] = Entry(rel, True, mtime=st.st_mtime)
-                self._walk(rel, snap, state, now, progress)
+                self._walk(rel, snap, state, progress)
                 continue
             if not child.is_file(follow_symlinks=False):
                 continue  # sockets, devices, fifos
             fileid = f"{st.st_dev}:{st.st_ino}"
-            # A time far in the future says nothing: the clock has been wrong.
-            if abs(now - st.st_mtime) < self.settle_time:
-                snap.unstable.add(rel)  # probably still being written
-                snap.recent.add(rel)
-                logger.debug("'%s' changed very recently; leaving it for the next round.", rel)
             sums = state.cached_checksums(rel, st.st_size, st.st_mtime_ns, fileid)
-            if sums is None or "adler32" not in sums:
+            # A time far in the future says nothing: the clock has been wrong.
+            # (Not the time when the scan began: that may be minutes ago.)
+            if abs(time.time() - st.st_mtime) < self.settle_time:
+                self._leave(rel, snap)       # probably still being written
+                sums = sums or {}
+            elif sums is None or "adler32" not in sums:
                 progress.begin(st.st_size)
                 ok = False
                 try:
-                    sums = cks.compute(str(self.abs(rel)), on_bytes=on_bytes)
+                    sums = self._read(rel, st, progress)
                     ok = True
+                    state.cache_checksums(rel, st.st_size, st.st_mtime_ns, fileid, sums)
+                except StillChanging:
+                    self._leave(rel, snap)
+                    sums = {}
                 except OSError as exc:
                     logger.warning("Cannot read '%s': %s", rel, exc)
                     snap.unstable.add(rel)
                     continue
                 finally:
                     progress.end(ok)
-                state.cache_checksums(rel, st.st_size, st.st_mtime_ns, fileid, sums)
             snap.entries[rel] = Entry(
                 rel, False, size=st.st_size, checksums=sums, mtime=st.st_mtime,
                 fileid=fileid, mtime_ns=st.st_mtime_ns,
             )
+
+    @staticmethod
+    def _leave(rel: str, snap: Snapshot) -> None:
+        """Leave a file for a next round."""
+        snap.unstable.add(rel)
+        snap.recent.add(rel)
+        logger.debug("'%s' is still changing; leaving it for the next round.", rel)
+
+    def _read(self, rel: str, st: os.stat_result, progress: Progress) -> dict[str, str]:
+        """Compute the checksum. Raises StillChanging if the file isn't as in
+        ``st`` any more; for instance if copying it paused for a while."""
+        path = self.abs(rel)
+        looked = time.monotonic()
+
+        def look() -> None:
+            now = path.stat()
+            if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                raise StillChanging()
+
+        def on_bytes(n: int) -> None:
+            nonlocal looked
+            self._check_cancelled()
+            progress.add(n)
+            if time.monotonic() - looked >= self.LOOK:
+                look()
+                looked = time.monotonic()
+        sums = cks.compute(str(path), on_bytes=on_bytes)
+        look()
+        return sums
 
     def checksums_for(self, rel: str, algorithms: tuple[str, ...]) -> dict[str, str]:
         return cks.compute(str(self.abs(rel)), algorithms, on_bytes=self._check_cancelled)

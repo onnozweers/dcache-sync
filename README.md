@@ -295,8 +295,8 @@ What dcache-sync does to protect your data:
   so dcache-sync never triggers staging one file at a time. They are reported
   as skipped: `status` and `dcache-sync -v sync` list them all, `sync` and
   `watch` give a short summary. Stage them in bulk with `ada-cli stage` to sync them.
-* **Files still being written** (modified in the last 2 s locally, or
-  without a checksum yet in dCache) are left for the next round.
+* **Files still being written** (locally: modified in the last 2 s, or while
+  dcache-sync reads them; in dCache: without a checksum yet) are left for the next round.
 * **Names this OS can't store** (Windows-illegal characters; paths that
   differ only in case on macOS/Windows) are skipped with a warning.
 
@@ -457,7 +457,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 415 tests, no network
+.venv/bin/pytest           # 420 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
