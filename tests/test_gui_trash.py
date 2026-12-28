@@ -131,3 +131,24 @@ def test_settings(window):
     d = open_dialog(window)
     assert "'/mine'" in d.note.text() and not d.note.isHidden()
     d.reject()
+
+
+def test_looking_updates_the_status(window):
+    """Someone has restored a file with another client."""
+    folder, card = window.folders[0], window.window.cards[0]
+    folder.start()
+    assert wait_for(lambda: "2.0 kB in the trash" in card.space.text())
+    del window.remotes["/one"].files[".dcache-sync-trash/1/b"]
+    d = open_dialog(window)
+    assert wait_for(lambda: "trash" not in card.space.text())
+    d.reject()
+
+
+def test_a_failed_look_does_not_change_the_status(window):
+    folder, card = window.folders[0], window.window.cards[0]
+    folder.start()
+    assert wait_for(lambda: "2.0 kB in the trash" in card.space.text())
+    window.window._connect = lambda config: (_ for _ in ()).throw(ConnectionError("no route"))
+    d = open_dialog(window)
+    assert "no route" in d.message.text() and "2.0 kB in the trash" in card.space.text()
+    d.reject()

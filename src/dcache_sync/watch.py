@@ -426,6 +426,8 @@ class Watcher:
         #: What is in the trash in dCache, if we know.
         self.trash: Optional[Trash] = None
         self._trash_next = 0.0
+        #: Then count again anyway: others may have changed it.
+        self._trash_old = 0.0
         self._trash_emptied = 0
         self._made_space = False
         #: What ``_trash_state()`` was when it was counted.
@@ -509,6 +511,10 @@ class Watcher:
         self._trash_next = 0.0
         self._made_space = self.status.phase is Phase.FULL
         self.queue.put(FULL if restored else READY)
+
+    def trash_seen(self, trash: Trash) -> None:
+        """The user interface has looked in the trash itself, and found this."""
+        self.trash = trash
 
     def _interrupt(self, finish: bool) -> None:
         self._finishing = finish
@@ -682,10 +688,13 @@ class Watcher:
         return self.syncer.remote.trashed, self._trash_emptied
 
     def _update_trash(self) -> None:
-        """Count what is in the trash if we changed that, also in another thread."""
+        """Count what is in the trash, in another thread: if we changed that, and now
+        and then, because others may have done so."""
         if self._counting_trash is not None and self._counting_trash.is_alive():
             return
-        if self._trash_state() == self._trash_counted or time.monotonic() < self._trash_next:
+        now = time.monotonic()
+        if now < self._trash_next or (
+                self._trash_state() == self._trash_counted and now < self._trash_old):
             return
         self._counting_trash = threading.Thread(target=self._count_trash, args=(inherit(),),
                                                 daemon=True, name="dcache-sync-trash")
@@ -693,7 +702,7 @@ class Watcher:
 
     def _count_trash(self, inherited: Callable[[], None]) -> None:
         inherited()
-        state, start = self._trash_state(), time.monotonic()
+        state, start, before = self._trash_state(), time.monotonic(), self.trash
         try:
             found = look_in_dcache(self.syncer.remote)
         except Stopped:                      # count when we go on
@@ -702,7 +711,10 @@ class Watcher:
             logger.debug("Can't count what is in the trash: %s", exc)
             delay = self.SPACE_DELAY
         else:
-            self.trash, self._trash_counted = Trash(len(found.items), found.size), state
+            if self.trash is before:         # otherwise, trash_seen() is newer
+                self.trash = Trash(len(found.items), found.size)
+            self._trash_counted = state
+            self._trash_old = time.monotonic() + self.config.full_scan_interval
             delay = max(self.TRASH_DELAY, self.TRASH_REST * (time.monotonic() - start))
         if self._trash_emptied == state[1]:
             self._trash_next = time.monotonic() + delay

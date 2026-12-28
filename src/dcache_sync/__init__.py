@@ -1,3 +1,3 @@
 """dcache-sync: two-way sync between a local folder and dCache, built on ADA."""
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"

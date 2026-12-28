@@ -19,6 +19,7 @@ from dcache_sync.gui.jobs import Job
 from dcache_sync.gui.login import error_text
 from dcache_sync.gui.texts import tr
 from dcache_sync.progress import format_size
+from dcache_sync.status import Trash
 from dcache_sync.trash import Found, Item
 
 
@@ -128,6 +129,8 @@ class TrashDialog(QDialog):
             before = " ".join(filter(None, (
                 before, tr("The trash in dCache is not known: {reason}",
                            reason=error_text(problem)))))
+        else:
+            self.folder.trash_seen(Trash(len(self._in_dcache.items), self._in_dcache.size))
         self._said = before
         self.note.setText(tr("Files in your own trash folder '{path}' in dCache are not shown "
                              "here.", path=own) if own else "")

@@ -19,7 +19,7 @@ from dcache_sync.progress import Progress
 from dcache_sync.remote import AdaRemote
 from dcache_sync.status import Limit, Phase, Space, Trash
 from dcache_sync.sync import Syncer
-from dcache_sync.watch import LocalEvents, Watcher
+from dcache_sync.watch import READY, LocalEvents, Watcher
 
 from fake_remote import FakeRemote
 
@@ -821,3 +821,32 @@ def test_restored_files_are_synced_at_once(watching):
     remote.write("back.txt", b"x")
     w.watcher.trash_changed(restored=True)
     assert wait_for(lambda: (w.root / "back.txt").exists())
+
+
+def test_others_change_the_trash(watching, monkeypatch):
+    remote = TrashRemote()
+    remote.fill("a")
+    w = watching(remote).start()
+    assert wait_for(lambda: w.watcher.trash == Trash(1, 5))
+    del remote.files[".dcache-sync-trash/1/a"]
+    w.watcher._trash_next = w.watcher._trash_old = 0.0     # an hour later
+    w.watcher.queue.put(READY)
+    assert wait_for(lambda: w.watcher.trash == Trash(0, 0))
+
+
+def test_what_was_seen_is_newer_than_what_was_counted(watching):
+    remote, go = TrashRemote(), threading.Event()
+    remote.fill("a")
+    real = remote.list_sizes
+
+    def slow(rel):
+        found = real(rel)
+        go.wait(5)
+        return found
+    remote.list_sizes = slow
+    w = watching(remote).start()
+    assert wait_for(lambda: remote.looked == 1)
+    w.watcher.trash_seen(Trash(0, 0))
+    go.set()
+    assert wait_for(lambda: w.watcher._trash_counted is not None)
+    assert w.watcher.trash == Trash(0, 0)

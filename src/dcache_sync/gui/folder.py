@@ -133,6 +133,13 @@ class Folder(QObject):
             if self._watcher is not None:
                 self._watcher.trash_changed(restored)
 
+    def trash_seen(self, trash: Trash) -> None:
+        """This is in the trash in dCache now."""
+        with self._lock:
+            if self._watcher is not None:
+                self._watcher.trash_seen(trash)
+        self._refresh()
+
     def stop(self, finish: bool = False) -> None:
         """Stop for good; ``ended`` follows."""
         self._stopping = True

@@ -186,8 +186,9 @@ file that only you can read.
 What dcache-sync deletes in dCache is moved to a hidden folder `.dcache-sync-trash` in the
 synced dCache folder, which is not synced itself. It is never emptied automatically, and
 **it counts for your quota**: deleting files doesn't free any space until you empty the
-trash. The Status tab shows how much is in there. The trash on your computer takes space
-there.
+trash. The Status tab shows how much is in there. If you change the trash with another
+client, the Status tab shows that within about an hour, or when you open the trash window.
+The trash on your computer takes space there.
 
 * In the window, click on "… in the trash" in the Status tab, or choose "Trash…" in the
   "More" menu of a folder. It lists the files on both sides. Select files to restore them,
@@ -468,7 +469,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 444 tests, no network
+.venv/bin/pytest           # 448 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
