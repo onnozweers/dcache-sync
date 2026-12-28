@@ -401,16 +401,20 @@ On a production dCache, December 2026: about 500 GB, mostly files of about
 1 GB, at 26 MB/s. That was probably the limit of the network connection: 2
 transfers at a time were about as fast as 4. The computer was rebooted halfway,
 and `sync` continued afterwards. Transfers that failed because the network cable
-was unplugged were tried again at the end, and succeeded.
+was unplugged were tried again at the end, and succeeded. The available space in the
+Status tab, there that of a poolgroup, was right.
 
 A laptop that slept for hours while `watch` was running: `watch` noticed it after
 waking up, looked for changes, and followed the events of its 41 folders again
 after 3 seconds.
 
+A laptop that slept during a transfer of a large file: a download continued where it was,
+and finished without errors. An upload started again from the beginning.
+
 Still to check:
 
 1. Trees with many more than 10,000 folders or 20,000 files.
-2. A laptop that sleeps during a transfer, or while files change in dCache.
+2. A laptop that sleeps while files change in dCache.
 3. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
    with the in-memory stand-in.)
