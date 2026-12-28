@@ -63,11 +63,24 @@ def test_a_transfer_that_hangs_is_broken_off(silent_server, method):
         assert 0.2 < time.monotonic() - start < 5
 
 
+def test_a_download_that_stops_halfway(silent_server, monkeypatch):
+    """As after the computer has slept: the connection looks alive, but it's dead."""
+    monkeypatch.setattr("dcache_sync.remote.FLOW_TIME", 0.3)
+    received = []
+    with wrapped_client(900) as client:
+        start = time.monotonic()
+        with pytest.raises(httpx.ReadTimeout):
+            with client.stream("GET", silent_server + "/f") as response:
+                for chunk in response.iter_bytes():
+                    received.append(chunk)
+        assert time.monotonic() - start < 5 and len(b"".join(received)) == 500
+
+
 def test_large_uploads_get_more_time():
     seen = []
 
     def server(request):
-        seen.append(request.extensions["timeout"])
+        seen.append(dict(request.extensions["timeout"]))
         return httpx.Response(201)
     client = wrapped_client(900, transport=httpx.MockTransport(server))
     client.put("http://door/f", content=iter([b""]),

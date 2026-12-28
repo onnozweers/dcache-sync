@@ -45,6 +45,10 @@ TMP_PREFIX = ".dcache-sync-up-"
 #: (``csm set policy -onwrite=on``). Allow for this many bytes per second.
 REREAD_SPEED = 50e6
 
+#: Break off a download when no data has come for this many seconds, once it has
+#: begun. (Before that, it may wait in a queue; see ``stall_timeout``.) Mostly the
+#: connection is dead then, for instance because the computer has slept.
+FLOW_TIME = 120
 
 #: Seconds to wait for the answer to a small question. dCache is a busy system: an
 #: answer may get lost in one of its queues, and asking again is quick.
@@ -571,6 +575,8 @@ class AdaRemote(Remote):
                         stream=Stream(request.stream, up), extensions=request.extensions)
                 response = self.inner.handle_request(request)
                 if request.method == "GET" and response.status_code == 200:
+                    # httpcore looks at this when it starts to read the data.
+                    request.extensions["timeout"]["read"] = min(limit, FLOW_TIME)
                     response.stream = Stream(response.stream, down)
                 return response
 

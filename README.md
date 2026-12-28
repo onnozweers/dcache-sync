@@ -315,7 +315,9 @@ What dcache-sync does to protect your data:
   is also some work, but it is rough until some files have been transferred.
 * A transfer is broken off when the server sends nothing for 15 minutes
   (`stall_timeout` in `config.json`), and then tried again. After an upload,
-  large files get extra time, in case the pool reads the file again.
+  large files get extra time, in case the pool reads the file again. A download
+  that has begun is broken off after 2 minutes without data, for instance after the
+  computer has slept.
 * dCache is a busy system, and may not answer a request. Small requests are tried again
   after 1 minute, and changes like renaming after 2.5 minutes, because dCache may still
   carry out the first one until then. Other files go on meanwhile.
@@ -462,7 +464,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 429 tests, no network
+.venv/bin/pytest           # 430 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
