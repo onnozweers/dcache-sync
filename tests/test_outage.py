@@ -399,7 +399,7 @@ def events(monkeypatch):
     Events.go.set()
 
 
-def test_events_come_back(tmp_path, events):
+def test_events_come_back(tmp_path, events, monkeypatch):
     root, syncer = make(tmp_path, FakeRemote())
     syncer.scan_remote()
     watcher = Watcher(syncer)
@@ -410,10 +410,13 @@ def test_events_come_back(tmp_path, events):
             watcher._subscribing.join()
         watcher._use_subscriptions()
 
+    made, real = [], events.__init__
+    monkeypatch.setattr(events, "__init__", lambda self, *a: (real(self), made.append(self))[0])
     events.go.set()
     events.error = watch.EventsUnavailable("offline")
     update()
     assert watcher.events is None and watcher._events_next > time.monotonic() + 50
+    assert made[0].stopped                   # it was listening already
     events.error = None
     update()
     assert watcher.events is None            # not all the time

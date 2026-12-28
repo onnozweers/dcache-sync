@@ -56,7 +56,12 @@ class EventsUnavailable(Exception):
 
 
 class RemoteEvents(threading.Thread):
-    """Follows dCache storage events and puts changed directories on a queue."""
+    """Follows dCache storage events and puts changed directories on a queue.
+
+    dCache closes a channel when nobody has listened to it for a while (5 minutes
+    by default), and subscribing to thousands of folders may take longer. So
+    first listen, and then subscribe.
+    """
 
     #: Seconds; normally it stops at once.
     STOP_TIME = 1
@@ -102,15 +107,17 @@ class RemoteEvents(threading.Thread):
         self.sub_paths.clear()
 
     def _replace_channel(self) -> None:
-        """The channel expired (e.g. after a laptop sleep): set up a new one."""
+        """The channel expired (e.g. after a laptop sleep): set up a new one. The
+        full scan that follows calls ensure() for the folders."""
         with self._lock:
-            dirs = set(self.subscribed)
             self._new_channel()
-        # Folders that are gone by now are skipped. The full scan that
-        # follows finds out, and ensure() is called again after it.
-        self.ensure(dirs, remove=False)
+
+    def _listen(self) -> None:
+        if self.ident is None:               # not started yet
+            self.start()
 
     def start_channel(self, dirs: set[str]) -> None:
+        """Listen to a channel, and subscribe to these folders."""
         from ada.exceptions import AdaForbiddenError, AdaNotFoundError
 
         try:
@@ -120,11 +127,13 @@ class RemoteEvents(threading.Thread):
                 self._new_channel()
             else:
                 try:
-                    self._load_existing()
+                    with self._lock:
+                        self._load_existing()
                 except (AdaNotFoundError, AdaForbiddenError):
                     # Channels expire when nobody listens. Or it belongs to
                     # another user, whose login we had before.
                     self._new_channel()
+            self._listen()
             self.ensure(dirs)
             # Anything that changed between the scan and the subscriptions.
             self.out.put(FULL)
@@ -149,6 +158,7 @@ class RemoteEvents(threading.Thread):
         """
         api = self.remote.api
         urls = api.get(f"events/channels/{self.channel_id}/subscriptions") or []
+        self._listen()                       # it exists; this may take a while too
         unknown = [u for u in urls if self._sub_id(u) not in self.sub_paths]
         for url, rel in zip(unknown, parallel_map(self._look_up, unknown,
                                                   self.remote.concurrency)):
@@ -209,11 +219,17 @@ class RemoteEvents(threading.Thread):
         except Exception as exc:
             logger.debug("Could not remove subscription %s: %s", url, exc)
 
-    def ensure(self, dirs: set[str], remove: bool = True) -> None:
+    def _subscribe_and_add(self, rel: str) -> Optional[str]:
+        url = self._subscribe(rel)
+        if url:                              # there may be events for it right away
+            self._add(rel, url)
+        return url
+
+    def ensure(self, dirs: set[str]) -> None:
         """Subscribe to new directories, unsubscribe from removed ones."""
         workers = self.remote.concurrency
         with self._lock:
-            gone = set(self.subscribed) - dirs if remove else set()
+            gone = set(self.subscribed) - dirs
             if gone:
                 urls = [self.subscribed.pop(rel) for rel in gone]
                 for sub_id, rel in list(self.sub_paths.items()):
@@ -223,12 +239,10 @@ class RemoteEvents(threading.Thread):
 
             new = sorted(dirs - set(self.subscribed))
             incomplete = False
-            for rel, url in zip(new, parallel_map(self._subscribe, new, workers)):
+            for rel, url in zip(new, parallel_map(self._subscribe_and_add, new, workers)):
                 if url is None:
                     continue
-                if url:
-                    self._add(rel, url)
-                else:
+                if not url:
                     self.subscribed[rel] = ""
                     incomplete = True
                 # List it once more: files may have appeared before we subscribed.
@@ -778,13 +792,14 @@ class Watcher:
         if job is None or not job.ready:
             return
         self._subscribing = None
+        if job.error is not None:
+            job.events.stop()                # it may be listening already
         if isinstance(job.error, EventsUnavailable):
             self._events_failed(job.error)
             return
         if job.error is not None:
             raise job.error
         if self.events is None:
-            job.events.start()
             self.events = job.events
             self._events_told = False
             self._events_delay = self.EVENTS_DELAY[0]

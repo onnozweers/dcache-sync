@@ -347,6 +347,10 @@ netrc login:
   scan takes about 10 s and subscribing 23 s, with 8 requests at a time
   (`api_concurrency` in `config.json`). `watch` scans twice when it starts, so
   it takes about 45 s to settle. After that it only lists folders that change.
+* A tree of 10,000 folders with 20,000 small files: uploading took 14 minutes, a full
+  scan 65 s, and subscribing 4 minutes. Changes in dCache then arrived within seconds.
+  Deleting 5000 files, restoring 1000 of them and emptying the trash went without
+  errors. The test program used at most 320 MB of memory.
 * The source code of dCache: about 4200 files in 1700 folders, 520 MB. Uploading,
   downloading, and restoring all files after they had been deleted.
 * 1000 files of 10 kB, with 1, 4 or 8 transfers at a time: uploading took 322,
@@ -372,7 +376,8 @@ netrc login:
   so it is left alone.
 * A channel expires 300 s after the last client disconnects (default; the
   maximum is a day) and then answers 404. dcache-sync makes a new channel,
-  subscribes again and does a full scan. A user can have 128 channels.
+  does a full scan and subscribes again. It listens before it subscribes, because
+  subscribing to many folders may take longer than that. A user can have 128 channels.
 * Files that are only on tape (locality `NEARLINE`) are skipped and stay on
   tape: nothing dcache-sync did caused staging, including renaming, deleting
   and a conflict. A synced file whose disk copy is purged doesn't count as
@@ -404,7 +409,7 @@ after 3 seconds.
 
 Still to check:
 
-1. Trees with many more than 2000 folders or 4000 files.
+1. Trees with many more than 10,000 folders or 20,000 files.
 2. A laptop that sleeps during a transfer, or while files change in dCache.
 3. Changing a file locally while its dCache copy is only on tape. (A file
    that is purged from disk between the scan and the download is only tested
@@ -469,7 +474,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 448 tests, no network
+.venv/bin/pytest           # 450 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

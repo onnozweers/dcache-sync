@@ -4,6 +4,7 @@ did in December 2026."""
 from __future__ import annotations
 
 import queue
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -83,9 +84,12 @@ def api():
     return FakeEventsAPI()
 
 
-def make_events(api, tmp_path):
+def make_events(api, tmp_path, listen=False):
     remote = AdaRemote(SimpleNamespace(_api=api), ROOT)
-    return RemoteEvents(remote, tmp_path, queue.Queue())
+    ev = RemoteEvents(remote, tmp_path, queue.Queue())
+    if not listen:
+        ev.start = lambda: None              # the test calls run(), or doesn't need it
+    return ev
 
 
 def drain(q):
@@ -123,9 +127,8 @@ def test_live_channel_is_reused_and_expired_one_replaced(api, tmp_path):
 
 def test_expired_channel_is_replaced_while_streaming(api, tmp_path):
     ev = make_events(api, tmp_path)
-    ev.start_channel({"", "sub", "gone"})
+    ev.start_channel({"", "sub"})
     drain(ev.out)
-    api.missing.add(ROOT + "/gone")
 
     def stop():
         ev.stop()
@@ -134,9 +137,11 @@ def test_expired_channel_is_replaced_while_streaming(api, tmp_path):
     api.channels = {"dummy": {}}          # chan1 expired
     api.streams = [stop]
     ev.run()
-    assert ev.channel_id == "chan2"
+    assert ev.channel_id == "chan2" and len(api.stream_ids) == 2     # it listens at once
+    assert drain(ev.out) == [FULL]        # after that round, the watcher does this:
+    ev.stop_event.clear()
+    ev.ensure({"", "sub"})
     assert set(api.channels["chan2"].values()) == {ROOT, ROOT + "/sub"}
-    assert FULL in drain(ev.out)
 
 
 def test_quiet_stream_resumes_without_full_scan(api, tmp_path):
@@ -182,3 +187,59 @@ def test_new_folder_is_listed_again_after_subscribing(api, tmp_path):
     assert drain(ev.out) == ["new"]
     ev.ensure({""})
     assert set(api.channels["chan1"].values()) == {ROOT}
+
+
+class Impatient(FakeEventsAPI):
+    """Closes a channel at once if nobody listens when it is used."""
+
+    def __init__(self):
+        super().__init__()
+        self.listening, self.done = threading.Event(), threading.Event()
+
+    def _check(self, cid):
+        if not self.listening.wait(2):
+            self.channels.pop(cid, None)
+
+    def _post_subscription(self, endpoint, json):
+        self._check(endpoint.split("/")[2])
+        return super()._post_subscription(endpoint, json)
+
+    def get_absolute(self, url):
+        self._check(url[len(self.base_url) + 1:].split("/")[2])
+        return super().get_absolute(url)
+
+    def stream_sse(self, endpoint, last_event_id=None, timeout=0):
+        self._subs(endpoint)
+        self.listening.set()
+        self.done.wait(10)
+        self.listening.clear()
+        yield {"event": "SYSTEM", "data": "{}"}
+
+
+def test_listen_before_subscribing(tmp_path):
+    """Subscribing to many folders takes longer than a channel lives without a listener."""
+    api = Impatient()
+    for _ in range(2):                    # the second time, the channel exists
+        ev = make_events(api, tmp_path, listen=True)
+        try:
+            ev.start_channel({"", "a", "b"})
+            assert ev.is_alive() and list(api.channels) == ["chan1"]
+            assert set(ev.sub_paths.values()) == {"", "a", "b"}
+        finally:
+            ev.stop_event.set()
+            api.done.set()
+            ev.join(5)
+        assert not ev.is_alive()
+        api.done.clear()
+
+
+def test_a_folder_is_known_as_soon_as_it_is_subscribed(api, tmp_path):
+    ev = make_events(api, tmp_path)
+    known, real = [], ev._subscribe
+
+    def subscribe(rel):
+        known.append(set(ev.sub_paths.values()))
+        return real(rel)
+    ev._subscribe, ev.remote.concurrency = subscribe, 1
+    ev.start_channel({"", "a"})
+    assert known == [set(), {""}]
