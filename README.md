@@ -427,15 +427,20 @@ about adding event commands.
    reuse a door / `WebdavClient` would help bulk transfers. dcache-sync uses
    `WebdavClient` directly with one door. A way to follow (or slow down) the
    data stream would also help: to show progress, dcache-sync now puts a layer
-   around the private `WebdavClient._client`.
+   around the private `WebdavClient._client`. See
+   [issue #138](https://github.com/sara-nl/dcache-pyclient/issues/138).
 7. **A transfer can hang forever.** `WebdavClient` has no time limit for
    waiting for an answer (`read=None`), so a connection that silently dies is
-   never noticed. The layer of point 6 sets one.
+   never noticed. The layer of point 6 sets one. See
+   [issue #135](https://github.com/sara-nl/dcache-pyclient/issues/135).
 8. **Space and quotas.** `poolgroups_for_path` also returns poolgroups that are only
-   for reading (the link has write preference 0). `quota` looks at your primary group,
-   but in a folder with the setgid bit, new files count for the group of the folder.
+   for reading (the link has write preference 0); see
+   [issue #137](https://github.com/sara-nl/dcache-pyclient/issues/137).
+   `quota` looks at your primary group, but in a folder with the setgid bit, new files
+   count for the group of the folder.
 9. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
-   which also hides network and auth errors.
+   which also hides network and auth errors. See
+   [issue #136](https://github.com/sara-nl/dcache-pyclient/issues/136).
 
 ## Development
 
