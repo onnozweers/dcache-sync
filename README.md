@@ -325,7 +325,9 @@ What dcache-sync does to protect your data:
   unfinished temporary files, in dCache (`.dcache-sync-up-*`) and locally. Those
   of other computers are left alone; if such a computer never comes back,
   remove them by hand.
-* An interrupted transfer of a file starts again from the beginning.
+* An interrupted upload starts again from the beginning, because a file in dCache can
+  only be written in one go. Downloads of files of 10 MB and more continue where they
+  were, and the checksum of the whole file is verified at the end.
 * The window with the tray icon is new. It was tried on Linux Mint, and on Ubuntu
   with GNOME.
 * A local file that is open on Windows can't be replaced. The download
@@ -380,6 +382,7 @@ netrc login:
   Restored files were back on the computer within seconds.
 * With 15% of the answers to small requests thrown away on purpose, all files were still
   uploaded, and deleted files moved to the trash.
+* When the connection died halfway a download of 80 MB, only the rest was downloaded again.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 * `watch` with a macaroon, with and without `--chroot`: syncing both ways, events,
   and replacing the macaroon while it runs. An upload that was busy when the
@@ -439,7 +442,8 @@ about adding event commands.
    reuse a door / `WebdavClient` would help bulk transfers. dcache-sync uses
    `WebdavClient` directly with one door. A way to follow (or slow down) the
    data stream would also help: to show progress, dcache-sync now puts a layer
-   around the private `WebdavClient._client`. See
+   around the private `WebdavClient._client`. `download` can't continue an
+   interrupted download either (HTTP `Range`), so dcache-sync does that itself. See
    [issue #138](https://github.com/sara-nl/dcache-pyclient/issues/138).
 7. **A transfer can hang forever.** `WebdavClient` has no time limit for
    waiting for an answer (`read=None`), so a connection that silently dies is
@@ -464,7 +468,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 430 tests, no network
+.venv/bin/pytest           # 444 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

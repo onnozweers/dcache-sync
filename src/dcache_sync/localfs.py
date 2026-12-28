@@ -14,7 +14,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import Iterable, Optional
 
 from dcache_sync import checksum as cks
 from dcache_sync.config import META_DIR
@@ -27,6 +27,8 @@ logger = logging.getLogger("dcache_sync.local")
 
 #: Downloads in progress have names that end with this.
 PART_SUFFIX = ".dcache-sync-part"
+#: Continue downloads of files of at least this size.
+RESUME_SIZE = 10_000_000
 
 #: True on file systems that usually ignore case (macOS, Windows).
 CASE_INSENSITIVE = sys.platform in ("darwin", "win32")
@@ -232,13 +234,27 @@ class LocalFS:
 
     # ---- changing files ----
 
-    def new_tmp_path(self) -> Path:
-        self.tmp_dir.mkdir(parents=True, exist_ok=True)
-        return self.tmp_dir / f"{uuid.uuid4().hex}{PART_SUFFIX}"
+    @staticmethod
+    def part_name(remote: Entry) -> Optional[str]:
+        """The name of the temporary file for a download that can be continued, also in
+        a next round; or None. In dCache, a file with the same ID always has the same
+        contents."""
+        if remote.size < RESUME_SIZE or not re.fullmatch(r"[0-9A-Za-z]+", remote.fileid or ""):
+            return None
+        return f"{remote.fileid}{PART_SUFFIX}"
 
-    def clear_tmp(self) -> None:
-        """Remove downloads that were never finished, e.g. after a crash."""
+    def tmp_path(self, remote: Entry) -> Path:
+        """Where to download a file to, before it's moved into place."""
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        return self.tmp_dir / (self.part_name(remote) or f"{uuid.uuid4().hex}{PART_SUFFIX}")
+
+    def clear_tmp(self, wanted: Iterable[Entry] = ()) -> None:
+        """Remove downloads that were never finished, e.g. after a crash. Keep those
+        of the files in dCache that are ``wanted``."""
+        keep = {self.part_name(remote) for remote in wanted}
         for tmp in self.tmp_dir.glob(f"*{PART_SUFFIX}"):
+            if tmp.name in keep:
+                continue
             try:
                 tmp.unlink()
                 logger.info("Removed unfinished download '%s'.", tmp.name)

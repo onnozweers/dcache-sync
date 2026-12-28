@@ -12,6 +12,7 @@ content goes through a single, reused WebDAV connection.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import uuid
@@ -87,6 +88,8 @@ class Remote(ABC):
     #: Called with the number of bytes, for each piece of a file that is
     #: sent or received, in the thread that called put() or get().
     on_transfer: Optional[Callable[[int], None]] = None
+    #: The same for bytes that get() doesn't have to receive again.
+    on_resume: Optional[Callable[[int], None]] = None
 
     def __init__(self) -> None:
         #: Our temporary files in dCache: being uploaded now, or still to be
@@ -113,7 +116,9 @@ class Remote(ABC):
 
     @abstractmethod
     def get(self, rel: str, local_path: str) -> None:
-        """Download a file to a local path (which is overwritten)."""
+        """Download a file to a local path. If there is something in that already,
+        it is either overwritten, or taken for the first part of the file: then only
+        the rest is downloaded."""
 
     @abstractmethod
     def move(self, old: str, new: str) -> None:
@@ -574,7 +579,7 @@ class AdaRemote(Remote):
                         request.method, request.url, headers=request.headers,
                         stream=Stream(request.stream, up), extensions=request.extensions)
                 response = self.inner.handle_request(request)
-                if request.method == "GET" and response.status_code == 200:
+                if request.method == "GET" and response.status_code in (200, 206):
                     # httpcore looks at this when it starts to read the data.
                     request.extensions["timeout"]["read"] = min(limit, FLOW_TIME)
                     response.stream = Stream(response.stream, down)
@@ -622,7 +627,41 @@ class AdaRemote(Remote):
         self.webdav().upload(local_path, self.full(rel))
 
     def get(self, rel: str, local_path: str) -> None:
-        self.webdav().download(self.full(rel), local_path)
+        webdav = self.webdav()
+        start = os.path.getsize(local_path) if os.path.exists(local_path) else 0
+        if start and hasattr(webdav, "_request_auth"):
+            self._get_rest(webdav, rel, local_path, start)
+        else:
+            webdav.download(self.full(rel), local_path)
+
+    def _get_rest(self, webdav, rel: str, local_path: str, start: int) -> None:
+        """Like Ada's ``WebdavClient.download()``, which can only download a whole
+        file. (See README, "Wishes for Ada".)"""
+        import httpx
+
+        url, credentials = webdav.url_for(self.full(rel)), webdav._credentials()
+        wanted = {"Range": f"bytes={start}-", "Accept-Encoding": "identity"}
+        for _ in range(6):
+            headers, auth = webdav._request_auth(url, credentials, wanted)
+            with webdav._client.stream("GET", url, headers=headers, auth=auth) as response:
+                if response.has_redirect_location:
+                    url = webdav._next_url(response)
+                    continue
+                if response.status_code >= 400:
+                    response.read()
+                    webdav._raise_for_status(response)
+                if response.status_code == 206:
+                    part = response.headers.get("content-range", "")
+                    if not part.startswith(f"bytes {start}-"):
+                        raise httpx.RemoteProtocolError(f"dCache sent another part: '{part}'")
+                    if self.on_resume is not None:
+                        self.on_resume(start)
+                # Otherwise we get the whole file after all.
+                with open(local_path, "ab" if response.status_code == 206 else "wb") as out:
+                    for chunk in response.iter_bytes():
+                        out.write(chunk)
+                return
+        raise RuntimeError(f"too many redirects while downloading '{rel}'")
 
     def move(self, old: str, new: str) -> None:
         self._move(self.full(old), self.full(new))

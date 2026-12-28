@@ -217,7 +217,7 @@ class Syncer:
         # couldn't clean up: dCache went away, or we were killed.
         for tmp in self.remote.uploads:
             self.remote.clean_up(tmp)
-        self.local.clear_tmp()
+        self.local.clear_tmp(a.remote for a in p.of("download", "conflict"))
         self._report_skipped(p.skipped)
         if not allow_mass_delete:
             self.check_limits(p)

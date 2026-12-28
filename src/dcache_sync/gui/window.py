@@ -414,9 +414,11 @@ def ask_finish(parent: Optional[QWidget], folders: list[Folder], proceed: Callab
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle("dcache-sync")
     box.setText(tr("Finish the current files first?"))
-    box.setInformativeText(tr(
-        "No new files are started. If you stop now, the current files start again "
-        "from the beginning next time."))
+    if any(f.progress.kind == "upload" for f in folders if f.busy_files and f.progress):
+        then = tr("If you stop now, the current files start again from the beginning next time.")
+    else:
+        then = tr("If you stop now, large downloads continue where they were next time.")
+    box.setInformativeText(tr("No new files are started. {then}", then=then))
     finish = box.addButton("", QMessageBox.ButtonRole.AcceptRole)
     now = box.addButton(tr("Stop now"), QMessageBox.ButtonRole.DestructiveRole)
     # Not "Cancel": that could mean the transfers.

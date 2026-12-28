@@ -104,7 +104,8 @@ class Progress:
         self.files = 0
         self.size = 0
         self._clock = clock
-        #: Thread -> [bytes so far, file size, start time, time of the last bytes].
+        #: Thread -> [bytes so far, file size, start time, time of the last bytes,
+        #: bytes that were there already].
         self._busy: dict[int, list] = {}
         self._cost = None if things else FileCost()
         self._fraction = 0.0
@@ -142,7 +143,7 @@ class Progress:
 
     def begin(self, size: int) -> None:
         with self._lock:
-            self._busy[threading.get_ident()] = [0, size, self._clock(), self._clock()]
+            self._busy[threading.get_ident()] = [0, size, self._clock(), self._clock(), 0]
 
     def add(self, n: int) -> None:
         with self._lock:
@@ -152,12 +153,25 @@ class Progress:
                 busy[0] = min(busy[0] + n, busy[1])
                 busy[3] = self._clock()
 
+    def skip(self, n: int) -> None:
+        """These bytes were there already: they count, but not for the speed."""
+        with self._lock:
+            busy = self._busy.get(threading.get_ident())
+            if busy is None:
+                return
+            n = min(n, busy[1] - busy[0])
+            busy[0] += n
+            busy[4] += n
+            for history in (self._history, self._samples):
+                for i, (when, size, files) in enumerate(history):
+                    history[i] = when, size + n, files
+
     def end(self, ok: bool = True) -> None:
         with self._lock:
-            _, size, start, _ = self._busy.pop(threading.get_ident())
+            _, size, start, _, skipped = self._busy.pop(threading.get_ident())
             if ok:
                 if self._cost is not None:
-                    self._cost.measured(size, self._clock() - start)
+                    self._cost.measured(size - skipped, self._clock() - start)
                 self.files += 1
                 self.size += size
             elif self.total_files is not None:  # failed or postponed: no longer to do
@@ -186,7 +200,7 @@ class Progress:
         if self.kind != "upload":
             return 0, 0.0
         now = self._clock()
-        times = [now - last for n, size, _, last in self._busy.values() if n >= size]
+        times = [now - last for n, size, _, last, _ in self._busy.values() if n >= size]
         times = [t for t in times if t >= CONFIRM_TIME]
         return len(times), max(times, default=0.0)
 

@@ -472,8 +472,9 @@ class Watcher:
 
     def stop(self, finish: bool = False) -> None:
         """Stop soon. Running transfers are broken off, and start again from
-        the beginning next time; with ``finish``, they are finished first. To
-        stop at once after all, call it again without ``finish``."""
+        the beginning next time, except large downloads; with ``finish``, they
+        are finished first. To stop at once after all, call it again without
+        ``finish``."""
         self.stopping.set()
         self._not_paused.set()
         self._interrupt(finish)

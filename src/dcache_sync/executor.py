@@ -245,7 +245,7 @@ class Executor:
         with Progress(WORDS[kind][1], self.progress_interval, len(actions),
                       sum(_size(a) for a in actions), kind=kind) as progress:
             self.progress = progress
-            self.remote.on_transfer = progress.add
+            self.remote.on_transfer, self.remote.on_resume = progress.add, progress.skip
             self._transferring = True
             try:
                 large = [a for a in actions if _size(a) > SMALL]
@@ -255,7 +255,7 @@ class Executor:
             finally:
                 self._transferring = False
                 self.progress = None
-                self.remote.on_transfer = None
+                self.remote.on_transfer = self.remote.on_resume = None
 
     def _attempt_counted(self, action: Action, report: Report, size: int) -> None:
         self.progress.begin(size)
@@ -448,21 +448,36 @@ class Executor:
         if not current.online:
             raise Changed("file is temporarily not available" if current.unavailable
                           else "file is only on tape")
-        tmp = self.local.new_tmp_path()
+        tmp = self.local.tmp_path(R)
+        # Go on with it next time. Not if it is wrong, or if the disk is full.
+        keep = self.local.part_name(R) is not None
         try:
-            self.remote.get(path, str(tmp))
+            have = tmp.stat().st_size if tmp.exists() else 0
+            if have > R.size:
+                tmp.unlink()
+                have = 0
+            if have:
+                logger.info("Continuing the download of '%s': %s of %s is here already.",
+                            path, format_size(have, R.size).split()[0], format_size(R.size))
+            if have < R.size or not have:
+                self.remote.get(path, str(tmp))
             algs = tuple(dict.fromkeys(("adler32",) + tuple(a for a in cks.PREFERRED
                                                             if a in R.checksums)))
             sums = cks.compute(str(tmp), algs)
             if cks.same(sums, R.checksums) is False:
+                keep = False
                 raise RuntimeError("checksum of the downloaded file does not match dCache's")
             if expect_local is not None:
                 self._check_local(expect_local)
             elif self.local.abs(path).exists():
                 raise Changed(f"'{path}' was created locally during the sync")
             self.local.install(tmp, path, R.mtime)
+        except Exception as exc:
+            if classify(exc) is Kind.FULL or getattr(exc, "status_code", 0) == 416:
+                keep = False                 # 416: dCache doesn't have such a part
+            raise
         finally:
-            if tmp.exists():
+            if not keep and tmp.exists():
                 tmp.unlink()
         entry = self.local.stat_entry(path, sums)
         self.state.cache_checksums(path, entry.size, entry.mtime_ns, entry.fileid, sums)
