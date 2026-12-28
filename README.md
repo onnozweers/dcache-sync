@@ -281,6 +281,9 @@ What dcache-sync does to protect your data:
   or more than 30% of all files (if there are at least 20), is refused. The window
   asks whether to delete or restore them; in a terminal, run
   `dcache-sync sync --allow-mass-delete` to delete them.
+
+  ![Many files would be deleted: buttons to show, restore or delete them](docs/many-deletions.png)
+
 * **Missing ≠ deleted.** A missing local folder (e.g. an unmounted disk),
   a missing remote folder, or a directory that can't be listed (network,
   permissions) is never read as "everything deleted".
