@@ -446,6 +446,10 @@ about adding event commands.
 9. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
    which also hides network and auth errors. See
    [issue #136](https://github.com/sara-nl/dcache-pyclient/issues/136).
+10. **No time limit for each request**, except for `get` and `whoami`. Ada waits 300 s for
+    an answer, which is long for a small request. dcache-sync puts a layer around the
+    private `DcacheAPI._client` to wait less long. See
+    [issue #139](https://github.com/sara-nl/dcache-pyclient/issues/139).
 
 ## Development
 
