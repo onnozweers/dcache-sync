@@ -66,7 +66,7 @@ For `--tokenclient`, use `[watch,oidc-agent]`.
 To update, run the same `pip install` command. Without `--force-reinstall`, pip
 keeps an older dcache-sync that has the same version number.
 
-`dcache-sync --version` shows for example `0.2.0 (7b604f4)`: the number, and the
+`dcache-sync --version` shows for example `0.3.0 (7b604f4)`: the number, and the
 commit on GitHub. You also find it at the top of the Settings tab, and in the log
 at every start.
 
@@ -90,7 +90,8 @@ can be added too: `dcache-sync-gui ~/dCache`.
 
 The Activity tab shows what was synced, and what could not be synced and why. You
 get a notification for a conflict, a rejected login, a full disk or quota, and
-when many files would be deleted; then you can delete or restore them. The log is
+when many files would be deleted; then you can delete or restore them. When a problem
+is over, its notification disappears. The log is
 also kept in `~/.local/state/dcache-sync/gui.log`.
 
 It does the same as `watch`, so don't run both. Syncing goes on when you close the
@@ -362,7 +363,7 @@ about adding event commands.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 343 tests, no network
+.venv/bin/pytest           # 355 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show), `progress.py` (progress messages), `planner.py` (pure three-way logic), `executor.py` (careful

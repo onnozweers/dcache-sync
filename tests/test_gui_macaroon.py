@@ -223,12 +223,16 @@ def test_replace_an_expired_macaroon(many, tmp_path):  # noqa: F811
     assert "valid until" in card.macaroon.text() and card.macaroon_button.isHidden()
 
 
+class AFolder(SimpleNamespace):
+    __hash__ = object.__hash__
+
+
 def test_warn_twice_also_after_a_restart(tmp_path):
     settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
     now, told = time.time(), []
-    folder = SimpleNamespace(root=tmp_path, name="x", status=Status(Phase.IDLE),
-                             macaroon=macaroon.Macaroon(expires=now + 6 * DAY),
-                             macaroon_warning=0)
+    folder = AFolder(root=tmp_path, name="x", status=Status(Phase.IDLE),
+                     macaroon=macaroon.Macaroon(expires=now + 6 * DAY),
+                     macaroon_warning=0)
 
     def look(level):
         folder.macaroon_warning = level
@@ -239,3 +243,24 @@ def test_warn_twice_also_after_a_restart(tmp_path):
     assert "new macaroon" in title and "6 days left" in text and not about_activity
     folder.macaroon = macaroon.Macaroon(expires=now + 5 * DAY)       # a new one
     assert look(1) == 3
+
+
+def test_the_warning_is_withdrawn_with_a_new_macaroon(tmp_path):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    now, shown = time.time(), []
+    folder = AFolder(root=tmp_path, name="x", status=Status(Phase.IDLE),
+                     macaroon=macaroon.Macaroon(expires=now + 6 * DAY),
+                     macaroon_warning=1)
+
+    def show(title, text, about_activity):
+        shown.append(text)
+        return lambda: shown.remove(text)
+    notifier = Notifier(show, settings)
+    notifier._warn_about_macaroon(folder)
+    assert len(shown) == 1
+    folder.macaroon, folder.macaroon_warning = macaroon.Macaroon(expires=now + 120), 2
+    notifier._warn_about_macaroon(folder)
+    assert len(shown) == 1 and "2 minutes left" in shown[0]
+    folder.macaroon, folder.macaroon_warning = macaroon.Macaroon(expires=now + 90 * DAY), 0
+    notifier._warn_about_macaroon(folder)
+    assert not shown

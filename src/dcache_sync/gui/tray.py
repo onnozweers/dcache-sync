@@ -3,14 +3,20 @@ others (GNOME) it opens the menu, so the menu has everything."""
 
 from __future__ import annotations
 
+import logging
+from typing import Callable, Optional
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from dcache_sync.gui import texts
 from dcache_sync.gui.folder import Folder
 from dcache_sync.gui.icons import severity, status_icon
+from dcache_sync.gui.messages import Messages
 from dcache_sync.gui.texts import tr
 from dcache_sync.status import Phase, Status
+
+logger = logging.getLogger(__name__)
 
 
 class Tray(QSystemTrayIcon):
@@ -36,6 +42,9 @@ class Tray(QSystemTrayIcon):
         self.menu.addAction(tr("Quit"), self.quit_wanted.emit)
         self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
+        self.messages: Optional[Messages] = Messages()
+        self.messages.clicked.connect(self.details_wanted)
+        # Only for desktops where that doesn't work.
         self._about_activity = False
         self.messageClicked.connect(lambda: self.details_wanted.emit(self._about_activity))
         self._shown: tuple = ()
@@ -63,9 +72,18 @@ class Tray(QSystemTrayIcon):
         if reason in (self.ActivationReason.Trigger, self.ActivationReason.DoubleClick):
             self.open_wanted.emit()
 
-    def notify(self, title: str, text: str, about_activity: bool) -> None:
+    def notify(self, title: str, text: str, about_activity: bool,
+               ) -> Optional[Callable[[], None]]:
+        """Returns a function that withdraws it, if that is possible."""
+        if self.messages is not None:
+            try:
+                return self.messages.show(title, text, self.icon(), about_activity)
+            except Exception as exc:         # another desktop, or jeepney is not installed
+                logger.debug("Showing notifications with Qt: %s", exc)
+                self.messages = None
         self._about_activity = about_activity
         self.showMessage(title, text, self.icon())
+        return None
 
     def _stop_now(self) -> None:
         for folder in self.folders:

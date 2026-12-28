@@ -9,7 +9,7 @@ import os
 import signal
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from dcache_sync.limiter import Limits
 from dcache_sync.version import ShowVersion, details
@@ -319,13 +319,14 @@ class App:
 
     # ---- notifications ----
 
-    def _notify(self, title: str, text: str, about_activity: bool) -> None:
+    def _notify(self, title: str, text: str, about_activity: bool,
+                ) -> Optional[Callable[[], None]]:
         if self.window.isActiveWindow() and not about_activity:
-            return                           # you're looking at it
+            return None                      # you're looking at it
         if self.tray is not None:
-            self.tray.notify(title, text, about_activity)
-        else:
-            self.qt.alert(self.window)       # makes the task bar blink
+            return self.tray.notify(title, text, about_activity)
+        self.qt.alert(self.window)           # makes the task bar blink
+        return None
 
     def _show_details(self, about_activity: bool) -> None:
         self.window.show_tab(self.window.activity if about_activity else self.window.status)
