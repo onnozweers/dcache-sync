@@ -484,7 +484,10 @@ class Watcher:
         self._interrupt(finish)
 
     def resume(self) -> None:
-        """Go on. Also possible before the running transfers are finished."""
+        """Go on. Also possible before the running transfers are finished;
+        then new ones start at once."""
+        if not self.stopping.is_set():
+            self.syncer.resume()
         self._not_paused.set()
 
     def confirm_deletes(self, question: MassDelete) -> None:

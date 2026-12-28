@@ -108,6 +108,12 @@ class Syncer:
         if executor is not None:
             executor.cancel(finish)
 
+    def resume(self) -> bool:
+        """Go on after ``cancel(finish=True)``, if the round is still running.
+        Otherwise, clear ``cancelled`` and start another round."""
+        executor = self._executor
+        return executor is not None and executor.resume(self.cancelled.clear)
+
     @property
     def progress(self) -> Optional[ProgressInfo]:
         """How far the current part of the round is, if there is one."""

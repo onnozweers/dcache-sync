@@ -129,6 +129,12 @@ class Executor:
         self._cancelled = threading.Event()
         self._dirs_lock = threading.Lock()
         self._stop = threading.Event()
+        #: Of the workers. Notify it when ``_stop`` or ``_hold`` changes.
+        self._turn = threading.Condition()     # with an RLock
+        self._running = 0                    # transfers, not other actions
+        self._transferring = False
+        #: Start no new transfers, and stop when the running ones are finished.
+        self._hold = False
         self._failed: list[tuple[Action, Exception]] = []   # to try again
         self._in_a_row = 0
         #: Also valid, but incomplete, if run() raises an exception.
@@ -173,10 +179,31 @@ class Executor:
         """Stop as soon as possible: break off transfers too, unless
         ``finish``: then only start no new ones. May be called from another
         thread, also a second time; returns at once."""
-        self._cancelled.set()
-        self._stop.set()
+        with self._turn:
+            if finish and self._transferring and self._running and not self._stop.is_set():
+                self._hold = True            # resume() is still possible
+                return
+            self._cancelled.set()
+        self._halt()
         if not finish:
             self.remote.abort_transfers()
+
+    def resume(self, before: Callable[[], None] = lambda: None) -> bool:
+        """Go on after ``cancel(finish=True)``, if the running transfers are not
+        finished yet. Then ``before`` is called first."""
+        with self._turn:
+            if not self._hold or self._stop.is_set():
+                return False
+            before()
+            self._hold = False
+            self._turn.notify_all()
+            return True
+
+    def _halt(self) -> None:
+        """Start nothing new."""
+        with self._turn:
+            self._stop.set()
+            self._turn.notify_all()
 
     def _give_up(self, action: Action, exc: Exception, report: Report) -> None:
         report.errors.append((action, str(exc) or type(exc).__name__))
@@ -219,12 +246,14 @@ class Executor:
                       sum(_size(a) for a in actions), kind=kind) as progress:
             self.progress = progress
             self.remote.on_transfer = progress.add
+            self._transferring = True
             try:
                 large = [a for a in actions if _size(a) > SMALL]
                 small = [a for a in actions if _size(a) <= SMALL]
                 self._run_parallel([Lane(large, self.transfers),
                                     Lane(small, self.small_transfers)], report, _size)
             finally:
+                self._transferring = False
                 self.progress = None
                 self.remote.on_transfer = None
 
@@ -240,18 +269,26 @@ class Executor:
                       size: Callable[[Action], int]) -> None:
         """Carry out the actions of all lanes. In total, no more run at the
         same time than the highest limit. The first lanes go first."""
-        lock = threading.Lock()
-
         def work() -> None:
             lane = None
-            while not self._stop.is_set():
-                with lock:
+            while True:
+                with self._turn:
                     if lane is not None:
                         lane.running -= 1
+                        self._running -= 1
+                    while self._hold and not self._stop.is_set():
+                        if not self._running:        # this was the last one
+                            self._cancelled.set()
+                            self._halt()
+                            break
+                        self._turn.wait()
+                    if self._stop.is_set():
+                        return
                     lane = next((x for x in lanes if x.todo and x.running < x.limit), None)
                     if lane is None:
                         return               # the others can do the rest
                     lane.running += 1
+                    self._running += 1
                     action = lane.todo.popleft()
                 self._attempt_counted(action, report, size(action))
 
@@ -265,7 +302,7 @@ class Executor:
             for future in as_completed([pool.submit(work) for _ in range(workers)]):
                 future.result()  # raises fatal errors
         except BaseException as exc:
-            self._stop.set()  # don't start any more
+            self._halt()  # don't start any more
             if not isinstance(exc, Exception):
                 # Ctrl-C: also break off what's running, which could take hours.
                 logger.info("Stopping.")
@@ -304,7 +341,7 @@ class Executor:
             try:
                 self._handle(action, exc, report)
             except Exception:
-                self._stop.set()  # at once, so that other threads start nothing new
+                self._halt()  # at once, so that other threads start nothing new
                 raise
         return False
 
@@ -320,6 +357,8 @@ class Executor:
         if kind is Kind.OFFLINE and self.remote.is_online():
             kind = Kind.TEMPORARY  # only this transfer broke
         if kind is Kind.OFFLINE:
+            if self._hold:
+                self.remote.abort_transfers()  # the others can't finish either
             raise ServerUnavailable(text) from exc
         if kind is Kind.FULL:
             raise StorageFull(f"No space left for '{action.path}': {text}") from exc

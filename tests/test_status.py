@@ -719,3 +719,96 @@ def test_emptying_the_trash_when_it_is_full(watching, monkeypatch):
     remote.error = None
     w.watcher.trash_emptied()                              # doesn't wait for FULL_DELAY
     assert w.reaches(Phase.IDLE)
+
+
+def test_resume_while_files_are_being_finished(watching):
+    """Others don't have to wait for a file that hangs."""
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    w.watcher.pause(finish=True)
+    assert w.watcher.finishing
+    w.watcher.resume()
+    assert not w.watcher.finishing and w.phase is Phase.SYNCING
+    # One of the two is ready: the next one starts, in the same round.
+    remote.hang = False
+    remote.finish.set()
+    assert w.reaches(Phase.IDLE)
+    assert sorted(remote.files) == [f"{i}.txt" for i in range(6)]
+    assert Phase.PAUSED not in [s.phase for s in w.seen]
+    assert [s.phase for s in w.seen].count(Phase.SYNCING) == 1
+
+
+def test_one_file_hangs_after_resuming(watching):
+    remote, go = Remote(), threading.Event()
+    real = remote.put
+
+    def put(local_path, rel):
+        real(local_path, rel)
+        if rel.endswith("0.txt"):
+            go.wait(10)
+    remote.put = put
+    w = watching(remote, files=6, transfers=2)
+    w.syncer.on_activity = lambda activity: None
+    w.start()
+    assert wait_for(lambda: any(p.endswith("-0.txt") for p in remote.files))
+    w.watcher.pause(finish=True)
+    w.watcher.resume()
+    assert wait_for(lambda: len([p for p in remote.files if "-up-" not in p]) == 5, 5)
+    assert "0.txt" not in remote.files
+    go.set()
+    assert w.reaches(Phase.IDLE) and "0.txt" in remote.files
+
+
+def test_pause_again_after_resuming(watching):
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    for _ in range(3):
+        w.watcher.pause(finish=True)
+        w.watcher.resume()
+    w.watcher.pause(finish=True)
+    remote.finish.set()
+    assert w.reaches(Phase.PAUSED) and remote.hanging == 2
+    w.watcher.resume()
+    assert w.reaches(Phase.IDLE)
+
+
+def test_stop_now_after_all(watching):
+    remote = Remote()
+    remote.hang = True
+    w = watching(remote, files=6, transfers=2).start()
+    assert wait_for(lambda: remote.hanging == 2)
+    w.watcher.pause(finish=True)
+    w.watcher.pause()
+    assert w.reaches(Phase.PAUSED) and not remote.files
+
+
+def test_the_reason_is_logged_while_finishing(watching, caplog):
+    caplog.set_level("INFO")
+    remote, go = Remote(), threading.Event()
+
+    def put(local_path, rel):
+        go.wait(10)
+        raise AdaAPIError("the pool is busy", 500)
+    remote.put = put
+    w = watching(remote, files=1).start()
+    assert wait_for(lambda: w.watcher.progress and w.watcher.progress.busy_files)
+    w.watcher.pause(finish=True)
+    go.set()
+    assert w.reaches(Phase.PAUSED) and "the pool is busy" in caplog.text
+
+
+def test_waiting_for_dcache_to_confirm():
+    now = [0.0]
+    p = Progress("Uploaded", 0, 2, 200, clock=lambda: now[0], kind="upload")
+    p.begin(100)
+    p.add(100)
+    assert p.info().waiting_files == 0
+    now[0] = 20
+    assert (p.info().waiting_files, p.info().waiting_seconds) == (1, 20)
+    assert p.report().endswith("waiting for dCache to confirm 1 file(s)")
+    p.kind = "download"
+    assert p.info().waiting_files == 0

@@ -153,6 +153,11 @@ class ProgressInfo:
     #: bytes: a small file is also some work. None if not known.
     fraction: Optional[float] = None
 
+    #: How many of the busy files have been sent completely, while dCache hasn't
+    #: confirmed them for some seconds; and for how long, at most.
+    waiting_files: int = 0
+    waiting_seconds: float = 0.0
+
     @property
     def transferring(self) -> bool:
         return self.kind in ("upload", "download")

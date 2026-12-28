@@ -257,6 +257,13 @@ def test_no_bar_without_a_total(app):
     assert card.details.text() == "Reading: 5 files, 7.0 MB, 1.0 MB/s"
 
 
+def test_waiting_text():
+    p = ProgressInfo("upload", 3, 400, 10, 1000, 0.0, None, 2, None, 0.4, 2, 60.0)
+    text = "Waiting for dCache to confirm 2 files (1 minute so far)"
+    assert texts.finish_time(p) == text and texts.progress_text(p).split("\n")[1] == text
+    assert "Waiting" not in texts.progress_text(replace(p, busy_files=3))
+
+
 def test_progress_of_making_folders(app):
     a = app(start=False)
     gate = threading.Event()

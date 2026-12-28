@@ -230,14 +230,28 @@ def progress_text(p: ProgressInfo) -> str:
                 number=min(p.files + 1, p.total_files), files=tr("%n file(s)", p.total_files)),
              tr("{done} of {total}", done=format_size(p.size, p.total_size),
                 total=format_size(p.total_size)), speed]
+    if all_waiting(p):
+        return ", ".join(parts[:-1]) + "\n" + waiting(p)
     if p.seconds_left is not None:
         parts.append(tr("about {time} left", time=duration(p.seconds_left)))
     return ", ".join(parts)
 
 
+def all_waiting(p: ProgressInfo) -> bool:
+    """Nothing is being sent any more."""
+    return 0 < p.waiting_files == p.busy_files
+
+
+def waiting(p: ProgressInfo) -> str:
+    return tr("Waiting for dCache to confirm %n file(s) ({time} so far)", p.waiting_files,
+              time=duration(p.waiting_seconds))
+
+
 def finish_time(p: ProgressInfo) -> str:
     if not p.busy_files:
         return ""
+    if all_waiting(p):
+        return waiting(p)
     files = tr("%n file(s)", p.busy_files)
     if p.busy_seconds_left is None:
         return files

@@ -25,6 +25,8 @@ INFO_WINDOW = 20.0
 #: see that something happens.
 FIRST_INTERVAL = 10.0
 FIRST_REPORTS = 6
+#: Mention it if dCache doesn't confirm an upload within this many seconds.
+CONFIRM_TIME = 5.0
 
 
 class FileCost:
@@ -102,7 +104,7 @@ class Progress:
         self.files = 0
         self.size = 0
         self._clock = clock
-        #: Thread -> [bytes so far, file size, start time].
+        #: Thread -> [bytes so far, file size, start time, time of the last bytes].
         self._busy: dict[int, list] = {}
         self._cost = None if things else FileCost()
         self._fraction = 0.0
@@ -140,7 +142,7 @@ class Progress:
 
     def begin(self, size: int) -> None:
         with self._lock:
-            self._busy[threading.get_ident()] = [0, size, self._clock()]
+            self._busy[threading.get_ident()] = [0, size, self._clock(), self._clock()]
 
     def add(self, n: int) -> None:
         with self._lock:
@@ -148,10 +150,11 @@ class Progress:
             if busy is not None:
                 # More than the file size is possible if data is sent again.
                 busy[0] = min(busy[0] + n, busy[1])
+                busy[3] = self._clock()
 
     def end(self, ok: bool = True) -> None:
         with self._lock:
-            _, size, start = self._busy.pop(threading.get_ident())
+            _, size, start, _ = self._busy.pop(threading.get_ident())
             if ok:
                 if self._cost is not None:
                     self._cost.measured(size, self._clock() - start)
@@ -169,7 +172,7 @@ class Progress:
 
     def _now(self) -> tuple[tuple[float, int, int], float]:
         """Time, bytes and files done; and the work that is left. Needs the lock."""
-        done = self.size + sum(n for n, _, _ in self._busy.values())
+        done = self.size + sum(n for n, *_ in self._busy.values())
         left = 0.0
         if self.total_files is not None:
             left = max(0.0, self._work(self.total_size - done, self.total_files - self.files))
@@ -177,6 +180,15 @@ class Progress:
             # Never back, when the cost of a file turns out to be different.
             self._fraction = max(self._fraction, 1 - left / total if total else 1.0)
         return (self._clock(), done, self.files), left
+
+    def _waiting(self) -> tuple[int, float]:
+        """See ProgressInfo.waiting_files. Needs the lock."""
+        if self.kind != "upload":
+            return 0, 0.0
+        now = self._clock()
+        times = [now - last for n, size, _, last in self._busy.values() if n >= size]
+        times = [t for t in times if t >= CONFIRM_TIME]
+        return len(times), max(times, default=0.0)
 
     def _pace(self, first: tuple[float, int, int], last: tuple[float, int, int]) -> float:
         """Work per second."""
@@ -189,7 +201,8 @@ class Progress:
             now, left = self._now()
             total_files, total = self.total_files, self.total_size
             busy = len(self._busy)
-            busy_left = self._work(sum(size - n for n, size, _ in self._busy.values()), busy)
+            waiting, waiting_seconds = self._waiting()
+            busy_left = self._work(sum(size - n for n, size, *_ in self._busy.values()), busy)
             self._samples.append(now)
             while len(self._samples) > 2 and now[0] - self._samples[0][0] > INFO_WINDOW:
                 self._samples.popleft()
@@ -201,7 +214,7 @@ class Progress:
             self.kind, now[2], now[1], total_files, total if known else None, speed,
             left / pace if known and pace > 0 else None,
             busy, busy_left / pace if pace > 0 else 0.0 if not busy_left else None,
-            fraction if known else None)
+            fraction if known else None, waiting, waiting_seconds)
 
     def report(self) -> str:
         with self._lock:
@@ -209,6 +222,9 @@ class Progress:
             total_files, total = self.total_files, self.total_size
             last, first = self._history[-1], self._history[0]
             self._history.append(now)
+            waiting, _ = self._waiting()
+            if waiting < len(self._busy):    # the others go on
+                waiting = 0
             pace, percent = self._pace(first, now), 100 * self._fraction
         _, done, files = now
         speed = max(0.0, done - last[1]) / max(now[0] - last[0], 1e-9)
@@ -216,6 +232,8 @@ class Progress:
         if total_files is None:
             return f"{self.verb} {files:,} files, {format_size(done)}, {format_size(speed)}/s"
         left = f"{format_time(work_left / pace)} left" if pace > 0 else "remaining time unknown"
+        if waiting:
+            left = f"waiting for dCache to confirm {waiting} file(s)"
         if self.things:
             return (f"{self.verb} {files:,} of {total_files:,} {self.things} "
                     f"({percent:.0f}%), {left}")

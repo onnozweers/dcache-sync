@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence, TypeVar
 
 from dcache_sync.checksum import DCACHE_NAMES
 from dcache_sync.connections import hang_up
@@ -35,12 +36,26 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("dcache_sync.remote")
 
+T = TypeVar("T")
+
 TMP_PREFIX = ".dcache-sync-up-"
 
 #: Usually dCache computes the checksum while it receives a file, and answers
 #: within a second. But a pool may be set to read the whole file again first
 #: (``csm set policy -onwrite=on``). Allow for this many bytes per second.
 REREAD_SPEED = 50e6
+
+
+#: Seconds to wait for the answer to a small question. dCache is a busy system: an
+#: answer may get lost in one of its queues, and asking again is quick.
+SMALL_TIME = 60
+#: The same for a request that changes something. By default dCache itself gives up
+#: after 120 s. Don't ask again before: if the first request were carried out after
+#: the second one, it could for instance delete a file that is new by then.
+CHANGE_TIME = 150
+#: Ask at most so many times, with so many seconds in between.
+TRIES = 3
+TRY_AGAIN = 1.0
 
 
 class RemoteNotFound(Exception):
@@ -327,6 +342,10 @@ class AdaRemote(Remote):
         self._aborted = False
         if ignore is not None:
             self.ignore = ignore
+        try:
+            self._limit_waiting(self.api._client)
+        except AttributeError as exc:
+            logger.debug("Can't set time limits for the REST API: %s", exc)
         self._door = door
         self._webdav = None
         self._webdav_lock = threading.Lock()
@@ -349,6 +368,92 @@ class AdaRemote(Remote):
             # E.g. the login page of the wifi in a hotel or train.
             raise ServerUnavailable("got an answer that is not from dCache")
         return data
+
+    @staticmethod
+    def _limit_waiting(client) -> None:
+        """Ada waits 300 s for each answer. That is right for a large folder, but
+        too long for a small question."""
+        import httpx
+
+        def limit(request) -> float:
+            if not request.url.path.partition("/namespace/")[1]:
+                return float("inf")          # e.g. events
+            if request.method == "GET":
+                return float("inf") if "children" in request.url.params else SMALL_TIME
+            # The name of a temporary file is never used again.
+            return SMALL_TIME if TMP_PREFIX in request.url.path else CHANGE_TIME
+
+        class Transport(httpx.BaseTransport):
+            def __init__(self, inner):
+                self.inner = inner
+
+            def handle_request(self, request):
+                timeout = request.extensions.get("timeout", {})
+                old, new = timeout.get("read"), limit(request)
+                if new < (float("inf") if old is None else old):
+                    request.extensions = {**request.extensions,
+                                          "timeout": {**timeout, "read": new}}
+                return self.inner.handle_request(request)
+
+            def close(self):
+                self.inner.close()
+
+        client._transport = Transport(client._transport)
+        client._mounts = {pattern: None if t is None else Transport(t)
+                          for pattern, t in client._mounts.items()}
+
+    def _persist(self, ask: Callable[[], T], done: Callable[[], bool] = lambda: False
+                 ) -> Optional[T]:
+        """Do a request, and try again if dCache doesn't answer or can't do it now,
+        while it does answer to others. ``done`` tells whether an earlier try was
+        carried out after all; then the result is None."""
+        def was_done() -> bool:
+            for _ in range(TRIES):           # this answer may get lost, too
+                try:
+                    return done()
+                except Exception as exc:
+                    if self._aborted or classify(exc) not in (Kind.OFFLINE, Kind.TEMPORARY):
+                        break
+            return False
+
+        for left in reversed(range(TRIES)):
+            try:
+                return ask()
+            except Exception as exc:
+                if left < TRIES - 1 and was_done():
+                    return None
+                if (not left or self._aborted
+                        or classify(exc) not in (Kind.OFFLINE, Kind.TEMPORARY)
+                        or not self.is_online()):
+                    raise
+                logger.info("dCache didn't carry out a request (%s); trying again.",
+                            str(exc) or type(exc).__name__)
+            time.sleep(TRY_AGAIN)
+            if was_done():
+                return None
+        raise AssertionError("not reached")
+
+    def _exists(self, path: str) -> bool:
+        """With a whole dCache path."""
+        from ada.exceptions import AdaNotFoundError
+        from ada.utils import encode_path
+
+        try:
+            self.api.get(f"namespace/{encode_path(path)}")
+        except AdaNotFoundError:
+            return False
+        return True
+
+    def _move(self, old: str, new: str) -> None:
+        """With whole dCache paths."""
+        self._persist(lambda: self.client.namespace.mv(old, new),
+                      lambda: not self._exists(old) and self._exists(new))
+
+    def _delete(self, path: str) -> None:
+        from ada.utils import encode_path
+
+        self._persist(lambda: self.api.delete(f"namespace/{encode_path(path)}"),
+                      lambda: not self._exists(path))
 
     def probe(self) -> None:
         try:
@@ -501,7 +606,8 @@ class AdaRemote(Remote):
 
     def stat(self, rel: str) -> Optional[Entry]:
         try:
-            data = self._namespace(rel, checksum="true", locality="true")
+            data = self._persist(
+                lambda: self._namespace(rel, checksum="true", locality="true"))
         except RemoteNotFound:
             return None
         return self._entry(rel, data)
@@ -513,15 +619,13 @@ class AdaRemote(Remote):
         self.webdav().download(self.full(rel), local_path)
 
     def move(self, old: str, new: str) -> None:
-        self.client.namespace.mv(self.full(old), self.full(new))
+        self._move(self.full(old), self.full(new))
 
     def delete(self, rel: str, is_dir: bool = False) -> None:
-        from ada.utils import encode_path
-
         if self.trash and not is_dir:
             self._to_trash(rel)
-            return
-        self.api.delete(f"namespace/{encode_path(self.full(rel))}")
+        else:
+            self._delete(self.full(rel))
 
     def _to_trash(self, rel: str) -> None:
         """Move a file to ``<trash>/<date>/<path>``."""
@@ -537,7 +641,7 @@ class AdaRemote(Remote):
             self._make_trash_dir(folder)
         for last in (False, True):
             try:
-                self.client.namespace.mv(self.full(rel), target)
+                self._move(self.full(rel), target)
                 with self._trash_lock:
                     self.trashed += 1
                 return
@@ -576,12 +680,11 @@ class AdaRemote(Remote):
             self._trash_dirs.add(folder)
 
     def discard(self, rel: str) -> None:
-        from ada.utils import encode_path
-
-        self.api.delete(f"namespace/{encode_path(self.full(rel))}")
+        self._delete(self.full(rel))
 
     def mkdir(self, rel: str) -> None:
-        self.client.namespace.mkdir(self.full(rel), recursive=True)
+        self._persist(lambda: self.client.namespace.mkdir(self.full(rel), recursive=True),
+                      lambda: self._exists(self.full(rel)))
 
     def username(self) -> str:
         return self.client.whoami().username or ""

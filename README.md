@@ -312,6 +312,9 @@ What dcache-sync does to protect your data:
 * A transfer is broken off when the server sends nothing for 15 minutes
   (`stall_timeout` in `config.json`), and then tried again. After an upload,
   large files get extra time, in case the pool reads the file again.
+* dCache is a busy system, and may not answer a request. Small requests are tried again
+  after 1 minute, and changes like renaming after 2.5 minutes, because dCache may still
+  carry out the first one until then. Other files go on meanwhile.
 * After `kill -9` or a power failure, the next `sync` or `watch` removes its own
   unfinished temporary files, in dCache (`.dcache-sync-up-*`) and locally. Those
   of other computers are left alone; if such a computer never comes back,
@@ -368,6 +371,8 @@ netrc login:
   file is on disk, and `watch` downloads it.
 * The trash in dCache, with a netrc login and with a macaroon for only the synced folder:
   160 deleted files in 160 folders were moved there in 5 s, and emptying it took 1 s.
+* With 15% of the answers to small requests thrown away on purpose, all files were still
+  uploaded, and deleted files moved to the trash.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 * `watch` with a macaroon, with and without `--chroot`: syncing both ways, events,
   and replacing the macaroon while it runs. An upload that was busy when the
@@ -448,7 +453,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 399 tests, no network
+.venv/bin/pytest           # 415 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
