@@ -537,6 +537,7 @@ class Watcher:
     def _round(self, full: bool, dirty: Iterable[str] = ()) -> None:
         """Sync once. If dCache is not available, wait until it is."""
         self._use_answer()
+        renewed = False                             # got new credentials for this
         while not self.syncer.cancelled.is_set():
             before = self.syncer.changes
             try:
@@ -555,7 +556,12 @@ class Watcher:
             except Exception as exc:
                 if self.syncer.changes > before:
                     self._works_again()
-                if not self._wait_after(exc):
+                    renewed = False
+                if not renewed and self.syncer.renew_login(exc):
+                    renewed = True
+                elif self._wait_after(exc):
+                    renewed = False
+                else:
                     return
                 full = True  # anything may have changed meanwhile
                 continue

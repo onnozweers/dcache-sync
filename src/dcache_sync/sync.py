@@ -165,10 +165,25 @@ class Syncer:
         with _asking_dcache():
             return self._round(dry_run, allow_mass_delete, full_remote_scan)
 
+    def renew_login(self, exc: Exception) -> bool:
+        """Whether ``exc`` means that dCache refused us, and there are new
+        credentials to try."""
+        if classify(exc) is not Kind.AUTH or self.cancelled.is_set():
+            return False
+        try:
+            renewed = self.remote.renew_login()
+        except Exception as problem:
+            logger.warning("Can't get a new token: %s", problem)
+            return False
+        if renewed:
+            logger.info("dCache refused the token; trying again with a new one.")
+        return renewed
+
     def run_until_done(self, outage: Outage, allow_mass_delete: bool = False) -> RoundResult:
         """One complete round. If dCache goes away, wait for it and go on, for
         as long as ``outage`` allows. Everything is scanned again then,
         because anything may have changed meanwhile."""
+        renewed = False
         while True:
             before = self.changes
             try:
@@ -180,6 +195,10 @@ class Syncer:
                     outage.over()
                 if not outage.wait(f"dCache is not available ({exc})."):
                     raise
+            except Exception as exc:
+                if renewed and self.changes == before or not self.renew_login(exc):
+                    raise
+                renewed = True
 
     def _round(self, dry_run: bool, allow_mass_delete: bool,
                full_remote_scan: bool) -> RoundResult:

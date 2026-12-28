@@ -138,6 +138,10 @@ class Remote(ABC):
         """Whether there are new credentials, that were not tried yet."""
         return False
 
+    def renew_login(self) -> bool:
+        """After dCache refused the credentials: whether we got new ones."""
+        return False
+
     def is_online(self) -> bool:
         """Whether dCache answers. (Rejecting us is also an answer.)"""
         try:
@@ -541,6 +545,12 @@ class AdaRemote(Remote):
 
         auth = self.client.auth
         return isinstance(auth, (TokenFile, AgentToken)) and auth.changed()
+
+    def renew_login(self) -> bool:
+        from dcache_sync.agent import AgentToken
+
+        auth = self.client.auth
+        return isinstance(auth, AgentToken) and auth.renew()
 
     def abort_transfers(self) -> None:
         # Without the lock: webdav() may hold it while it waits for dCache.

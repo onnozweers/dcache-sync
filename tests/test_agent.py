@@ -115,6 +115,18 @@ def test_errors_of_the_agent(agent, remote, error, kind, text):
     remote.check_auth()                              # goes on by itself
 
 
+def test_another_token_when_dcache_refused_it(agent, remote):
+    # The agent thinks that it is still valid.
+    assert remote.renew_login() and agent.renewed == 1
+    remote.check_auth()
+    assert agent.renewed == 1
+    agent.error = "invalid_grant"
+    with pytest.raises(Exception, match="invalid_grant"):
+        remote.renew_login()
+    agent.error = None
+    assert not remote.renew_login()                  # there was no token to refuse
+
+
 NOT_RUNNING = ("OIDC_SOCK env var not set", "Could not connect to oidc-agent: [Errno 111]")
 
 

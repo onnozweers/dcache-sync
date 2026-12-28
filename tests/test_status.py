@@ -537,3 +537,61 @@ def test_no_after_deleting_in_dcache(watching):
     assert len(question.locally) == 8 and w.path(3).exists()
     w.watcher.restore_deleted(question)
     assert wait_for(lambda: len(w.remote.files) == 10) and w.path(3).exists()
+
+
+# ---- a refused token ----
+
+class Refusing(Remote):
+    """Refuses the token until it has been renewed ``needed`` times."""
+
+    def __init__(self, needed):
+        super().__init__()
+        self.needed, self.renewed = needed, 0
+
+    def stat(self, rel):
+        if self.renewed < self.needed:
+            raise AdaAuthenticationError("expired")
+        return super().stat(rel)
+
+    def renew_login(self):
+        self.renewed += 1
+        return True
+
+
+def test_renew_a_refused_token(watching):
+    w = watching(Refusing(1), files=1).start()
+    assert w.reaches(Phase.IDLE) and list(w.remote.files) == ["0.txt"]
+    assert w.remote.renewed == 1
+    assert Phase.AUTH not in [s.phase for s in w.seen]       # so no notification
+
+
+def test_a_new_token_is_refused_too(watching, monkeypatch):
+    monkeypatch.setattr(Watcher, "AUTH_DELAY", 0.3)
+    w = watching(Refusing(3), files=1).start()
+    assert w.reaches(Phase.AUTH) and w.remote.renewed == 1   # not one after another
+    assert w.reaches(Phase.IDLE) and w.remote.renewed == 3
+    assert [s.phase for s in w.seen].count(Phase.AUTH) == 1
+
+
+def test_no_new_token(watching, caplog):
+    remote = Refusing(1)
+
+    def renew_login():
+        raise RuntimeError("no answer")
+    remote.renew_login = renew_login
+    w = watching(remote).start()
+    assert w.reaches(Phase.AUTH) and "Can't get a new token: no answer" in caplog.text
+
+
+@pytest.mark.parametrize("needed", [1, 2])
+def test_renew_once_in_a_single_sync(tmp_path, needed):
+    r = Running(tmp_path, Refusing(needed), files=1)
+    try:
+        if needed == 1:
+            r.syncer.run_until_done(r.watcher.outage)
+            assert list(r.remote.files) == ["0.txt"]
+        else:
+            with pytest.raises(AdaAuthenticationError):
+                r.syncer.run_until_done(r.watcher.outage)
+    finally:
+        r.syncer.close()

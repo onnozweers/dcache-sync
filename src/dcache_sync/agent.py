@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 #: Seconds. The agent renews a token that is valid for less than this. (Ada
 #: refuses one that expires within 60 s.)
 MIN_VALID = 120
+#: No token is valid for this long, so the agent gets a new one.
+NEW = 10 * 365 * 86400
 #: What the agent says when the token provider can't be reached.
 UNREACHABLE = ("connect to url", "ssl cert", "timeout", "http sent 0", "http status code 5")
 
@@ -103,11 +105,11 @@ class AgentToken(TokenOidcAgentAuth):
         super().__init__(client, min_valid_period=MIN_VALID,
                          application_hint="dcache-sync")     # shown to the user
 
-    def _get_token(self) -> str:
+    def _get_token(self, valid: int = MIN_VALID) -> str:
         with _lock:
             retries = _retries
             try:
-                token = self._ask()
+                token = self._ask(valid)
             except Exception as exc:             # also if the agent stops halfway
                 self._failed = retries
                 message = str(exc) or type(exc).__name__
@@ -117,18 +119,19 @@ class AgentToken(TokenOidcAgentAuth):
             self._failed = None
             return token
 
-    def _ask(self) -> str:
+    def _ask(self, valid: int) -> str:
         find_agent()
         if self.client in _declined:
             if not self._loaded():
                 raise LoginProblem("account not loaded")
             _declined.discard(self.client)
+        options = {**self.token_options, "min_valid_period": valid}
         try:
-            return super()._get_token()
+            return self.agent.get_access_token(self.client, **options)
         except Exception as exc:
             if not (_not_running(str(exc)) and start_agent()):
                 raise
-        return super()._get_token()
+        return self.agent.get_access_token(self.client, **options)
 
     def _loaded(self) -> bool:
         """Whether the agent can give a token without asking for the password."""
@@ -144,6 +147,16 @@ class AgentToken(TokenOidcAgentAuth):
         if self._failed is None:
             return False
         return self._failed != _retries or self.client in _declined and self._loaded()
+
+    def renew(self) -> bool:
+        """dCache refused the token, so get another one. The agent itself goes
+        by the clock of this computer. That may be slow, for instance in a
+        virtual machine that has slept, and then the agent keeps a token that
+        has expired. False if the agent didn't give a token in the first place."""
+        if self._failed is not None:
+            return False
+        self.token = self._get_token(NEW)
+        return True
 
     def _explain(self, message: str) -> Exception:
         low = message.lower()

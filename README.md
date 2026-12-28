@@ -105,7 +105,8 @@ You can log in with `--tokenfile`, `--tokenclient` (for oidc-agent) or
 `--netrc`, or as in ADA's own configuration when none is given. dcache-sync
 stores only *how* to authenticate, never the token (except a macaroon that you
 paste in the window). For `watch`, oidc-agent is the best choice: its
-tokens are renewed.
+tokens are renewed. If dCache refuses a token, dcache-sync asks for a new one, and only
+tells you if that is refused too.
 
 If you log in with an oidc-agent account, dcache-sync starts oidc-agent if it
 isn't running. (With another way to log in, it doesn't.) If the account is not
