@@ -189,21 +189,22 @@ def full():
 def test_empty_in_dcache(full):
     remote, seen = remote_for(full), []
     found = trash.look_in_dcache(remote)
-    assert (len(found.files), found.size) == (2, 10)
+    assert (len(found.items), found.size) == (2, 10)
     full.paths["/box/.dcache-sync-trash/2/new"] = False        # nobody agreed to this
     result = trash.empty_in_dcache(remote, found, lambda: seen.append(1))
-    assert (result.deleted, result.failed) == (2, 0) and len(seen) >= 2
+    assert (result.done, result.failed) == (2, 0) and len(seen) >= 2
     assert full.files == ["/box/.dcache-sync-trash/2/new", "/box/keep"]
     found = trash.look_in_dcache(remote)
     trash.empty_in_dcache(remote, found)
     assert sorted(full.paths) == ["/", "/box", "/box/keep"]
-    assert not trash.look_in_dcache(remote).files              # there is no folder
+    assert not trash.look_in_dcache(remote).items              # there is no folder
 
 
 def test_only_the_trash_is_emptied(full):
     for path in ("keep", ".dcache-sync-trash2/x", ""):
         with pytest.raises(ValueError):
-            trash.empty_in_dcache(remote_for(full), trash.Found(files=[path]))
+            found = trash.Found([trash.Item(path, path, "", 1, True)])
+            trash.empty_in_dcache(remote_for(full), found)
     assert "/box/keep" in full.paths
 
 
@@ -218,7 +219,7 @@ def test_errors_while_emptying(full):
         real(path)
     remote.discard = discard
     result = trash.empty_in_dcache(remote, found)
-    assert (result.deleted, result.failed, result.message) == (1, 1, "denied")
+    assert (result.done, result.failed, result.message) == (1, 1, "denied")
     remote.discard = lambda path: discard(path, AdaAuthenticationError("expired"))
     with pytest.raises(AdaAuthenticationError):
         trash.empty_in_dcache(remote, found)
@@ -228,7 +229,7 @@ def test_errors_while_emptying(full):
 
 
 def test_empty_on_this_computer(tmp_path):
-    assert not trash.look_on_computer(tmp_path).files
+    assert not trash.look_on_computer(tmp_path).items
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep").write_text("x")
@@ -237,9 +238,9 @@ def test_empty_on_this_computer(tmp_path):
     (folder / "a").write_text("12345")
     (folder / "link").symlink_to(outside)
     found = trash.look_on_computer(tmp_path)
-    assert len(found.files) == 2
+    assert len(found.items) == 2
     (folder.parent / "new").write_text("x")
-    assert trash.empty_on_computer(found).deleted == 2
+    assert trash.empty_on_computer(tmp_path, found).done == 2
     assert (outside / "keep").exists() and (folder.parent / "new").exists()
     assert not folder.exists()
 
@@ -257,3 +258,126 @@ def test_the_command(tmp_path, monkeypatch, capsys):
     assert cli.main(["trash", str(root), "--empty"]) == 0
     assert "2 file(s) deleted." in capsys.readouterr().out
     assert not remote.files and not (root / ".dcache-sync" / "trash").exists()
+
+
+# ---- restoring ----
+
+def test_names_in_the_trash():
+    day = "/box/.dcache-sync-trash/2026-12-28"
+    found = trash.look_in_dcache(remote_for(Namespace(
+        f"{day}/d/a", f"{day}/d/a.dcache-sync-0123abcd",
+        f"{day}/b", f"{day}/b.0123abcd",                   # as in version 0.4
+        f"{day}/c.0123abcd",                               # that is its own name
+        "/box/.dcache-sync-trash/strange")))
+    assert [(i.name, i.day, i.again) for i in found.items] == [
+        ("b", "2026-12-28", True), ("d/a", "2026-12-28", True),
+        ("b", "2026-12-28", False), ("c.0123abcd", "2026-12-28", False),
+        ("d/a", "2026-12-28", False), ("strange", "", False)]
+
+
+def test_restore_in_dcache():
+    api = Namespace("/box/d/e/a", "/box/b", "/box/c")
+    remote, seen = remote_for(api), []
+    for path in ("d/e/a", "b", "c"):
+        remote.delete(path)
+    remote.delete("d/e", is_dir=True)
+    api.paths["/box/b"] = False                            # there is another one by now
+    items = trash.look_in_dcache(remote).items
+    result = trash.restore_in_dcache(remote, [i for i in items if i.name != "c"],
+                                     lambda: seen.append(1))
+    assert (result.done, result.failed, len(seen)) == (2, 0, 2)
+    assert api.files == [f"/box/.dcache-sync-trash/{TODAY}/c", "/box/b",
+                         f"/box/b (restored {TODAY})", "/box/d/e/a"]
+    assert f"/box/.dcache-sync-trash/{TODAY}/d" not in api.paths
+    trash.restore_in_dcache(remote, trash.look_in_dcache(remote).items)
+    assert not [p for p in api.paths if "trash" in p]
+
+
+def test_more_versions_of_a_file():
+    """The newest one gets the name."""
+    t = "/box/.dcache-sync-trash"
+    api = Namespace(f"{t}/2026-12-01/f.txt", f"{t}/2026-12-02/f.txt",
+                    f"{t}/2026-12-02/f.txt.dcache-sync-0123abcd")
+    moved, real = {}, api.post
+
+    def post(endpoint, json):
+        if json["action"] == "mv":
+            moved[api._path(endpoint)[len(t) + 1:]] = json["destination"]
+        real(endpoint, json)
+    api.post = post
+    remote = remote_for(api)
+    trash.restore_in_dcache(remote, trash.look_in_dcache(remote).items)
+    assert moved == {
+        "2026-12-02/f.txt.dcache-sync-0123abcd": "/box/f.txt",
+        "2026-12-02/f.txt": f"/box/f (restored {TODAY}).txt",
+        "2026-12-01/f.txt": f"/box/f (restored {TODAY} 2).txt"}
+
+
+def test_restoring_fails_for_one_file():
+    api = Namespace("/box/a", "/box/b")
+    remote = remote_for(api)
+    remote.delete("a")
+    remote.delete("b")
+    items = trash.look_in_dcache(remote).items
+    del api.paths[f"/box/.dcache-sync-trash/{TODAY}/a"]
+    result = trash.restore_in_dcache(remote, items)
+    assert (result.done, result.failed) == (1, 1) and api.files == ["/box/b"]
+
+
+def test_restore_on_this_computer(tmp_path):
+    day = tmp_path / ".dcache-sync" / "trash" / TODAY
+    (day / "d").mkdir(parents=True)
+    (day / "d" / "a.txt").write_text("old")
+    (day / "b").write_text("b")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "a.txt").write_text("new")
+    result = trash.restore_on_computer(tmp_path, trash.look_on_computer(tmp_path).items)
+    assert result.done == 2 and not day.exists()
+    assert (tmp_path / "d" / "a.txt").read_text() == "new"
+    assert (tmp_path / "d" / f"a (restored {TODAY}).txt").read_text() == "old"
+    assert (tmp_path / "b").read_text() == "b"
+
+
+def test_restored_files_are_synced(tmp_path):
+    """In dCache and locally; and they are not deleted once more."""
+    root = tmp_path / "box"
+    root.mkdir()
+    config = Config("/box", settle_time=0, max_delete_fraction=1.0)
+    config.save(root)
+    remote = FakeRemote()
+    for name in ("here", "there"):
+        (root / name).write_text(name)
+    syncer = Syncer(root, config, remote)
+    try:
+        syncer.round()
+        (root / "here").unlink()                           # goes to the trash in dCache
+        remote.write(f".dcache-sync-trash/{TODAY}/here", remote.files["here"]["data"])
+        del remote.files["there"]                          # goes to the local trash
+        syncer.round()
+        assert not remote.files.keys() & {"here", "there"} and not (root / "there").exists()
+        trash.restore_in_dcache(remote, trash.look_in_dcache(remote).items)
+        trash.restore_on_computer(root, trash.look_on_computer(root).items)
+        syncer.round()
+        assert (root / "here").read_text() == "here" and (root / "there").read_text() == "there"
+        assert sorted(remote.files) == ["here", "there"]
+        assert not syncer.round().plan.work
+    finally:
+        syncer.close()
+
+
+def test_restore_with_the_command(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "box"
+    root.mkdir()
+    Config("/x").save(root)
+    remote = FakeRemote()
+    for path in ("2026-12-01/d/a", "2026-12-02/d/a", "2026-12-02/d/b", "2026-12-02/dd"):
+        remote.write(f".dcache-sync-trash/{path}", path.encode())
+    monkeypatch.setattr(cli, "connect", lambda config: remote)
+    assert cli.main(["trash", str(root), "--list"]) == 0
+    assert "2026-12-02      0.0 kB  in dCache  d/a\n" in capsys.readouterr().out
+    assert cli.main(["trash", str(root), "--restore", "x"]) == 1
+    assert cli.main(["trash", str(root), "--restore", "d/", "--restore", "d/a"]) == 0
+    assert "2 file(s) restored." in capsys.readouterr().out
+    assert sorted(remote.files) == [".dcache-sync-trash/2026-12-01/d/a",
+                                    ".dcache-sync-trash/2026-12-02/dd", "d/a", "d/b"]
+    assert remote.files["d/a"]["data"] == b"2026-12-02/d/a"

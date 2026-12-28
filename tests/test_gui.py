@@ -232,7 +232,7 @@ def test_the_trash_is_shown_with_a_link(app):
     card.space.linkActivated.emit("trash")
     assert wanted == [1]
     del a.remote.files[".dcache-sync-trash/1/b"]
-    folder.trash_emptied()
+    folder.trash_changed()
     assert wait_for(lambda: "trash" not in card.space.text())
 
 

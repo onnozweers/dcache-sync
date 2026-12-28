@@ -19,7 +19,7 @@ from typing import Optional
 from dcache_sync import checksum as cks
 from dcache_sync.config import META_DIR
 from dcache_sync.errors import Stopped
-from dcache_sync.models import Entry, Snapshot
+from dcache_sync.models import Entry, Snapshot, another_name
 from dcache_sync.progress import Progress
 from dcache_sync.state import State
 
@@ -261,7 +261,7 @@ class LocalFS:
         day = datetime.now().strftime("%Y-%m-%d")
         dest = self.trash_dir / day / Path(*PurePosixPath(rel).parts)
         if dest.exists():
-            dest = dest.with_name(f"{dest.name}.{uuid.uuid4().hex[:8]}")
+            dest = dest.with_name(another_name(dest.name))
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dest))
 

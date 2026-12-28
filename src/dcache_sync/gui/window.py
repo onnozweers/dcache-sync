@@ -107,7 +107,7 @@ class FolderCard(QFrame):
         menu = QMenu(self.more_button)
         menu.addAction(tr("Settings"), self.settings_wanted.emit)
         menu.addAction(tr("Show log"), self.log_wanted.emit)
-        self.trash_action = menu.addAction(tr("Empty trash…"), self.trash_wanted.emit)
+        self.trash_action = menu.addAction(tr("Trash…"), self.trash_wanted.emit)
         menu.addSeparator()
         self.remove_action = menu.addAction(tr("Stop syncing this folder…"),
                                             self.remove_wanted.emit)

@@ -673,7 +673,7 @@ def test_the_trash_is_counted_when_it_changes(watching, monkeypatch):
     assert wait_for(lambda: w.watcher.trash == Trash(2, 10)) and remote.looked == 2
     for path in [p for p in remote.files if "trash" in p]:
         del remote.files[path]
-    w.watcher.trash_emptied()
+    w.watcher.trash_changed()
     assert wait_for(lambda: w.watcher.trash == Trash(0, 0))
 
 
@@ -690,7 +690,7 @@ def test_the_trash_is_emptied_while_it_is_counted(watching):
     w = watching(remote).start()
     assert wait_for(lambda: remote.looked == 1) and w.reaches(Phase.IDLE)
     del remote.files[".dcache-sync-trash/1/a"]
-    w.watcher.trash_emptied()
+    w.watcher.trash_changed()
     time.sleep(0.1)
     go.set()
     assert wait_for(lambda: remote.looked == 2 and w.watcher.trash == Trash(0, 0))
@@ -717,7 +717,7 @@ def test_emptying_the_trash_when_it_is_full(watching, monkeypatch):
     w = watching(remote).start()
     assert w.reaches(Phase.FULL)
     remote.error = None
-    w.watcher.trash_emptied()                              # doesn't wait for FULL_DELAY
+    w.watcher.trash_changed()                              # doesn't wait for FULL_DELAY
     assert w.reaches(Phase.IDLE)
 
 
@@ -812,3 +812,12 @@ def test_waiting_for_dcache_to_confirm():
     assert p.report().endswith("waiting for dCache to confirm 1 file(s)")
     p.kind = "download"
     assert p.info().waiting_files == 0
+
+
+def test_restored_files_are_synced_at_once(watching):
+    remote = TrashRemote()
+    w = watching(remote).start()
+    assert w.reaches(Phase.IDLE)
+    remote.write("back.txt", b"x")
+    w.watcher.trash_changed(restored=True)
+    assert wait_for(lambda: (w.root / "back.txt").exists())

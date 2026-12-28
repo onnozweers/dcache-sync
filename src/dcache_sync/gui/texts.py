@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QCoreApplication
 
-from dcache_sync.config import TRASH
 from dcache_sync.progress import format_size
 from dcache_sync.status import MassDelete, Phase, ProgressInfo, Space, Status, Trash
 
@@ -140,8 +139,8 @@ def trash_details(found: Optional[Trash]) -> str:
     if found is None or not found.files:
         return ""
     return tr("In the trash: %n file(s), deleted ones and old versions.\n"
-              "You can move them back from '{name}' in the dCache folder.\n"
-              "Click to empty the trash, which makes space.", found.files, name=TRASH)
+              "Click to restore files, or to empty the trash, which makes space.",
+              found.files)
 
 
 def macaroon(found: Macaroon, urgent: bool, now: float) -> str:

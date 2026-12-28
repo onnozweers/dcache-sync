@@ -127,11 +127,11 @@ class Folder(QObject):
         self.answered = question
         self._refresh()
 
-    def trash_emptied(self) -> None:
-        """Count again what is in the trash."""
+    def trash_changed(self, restored: bool = False) -> None:
+        """Files were deleted from the trash, or restored."""
         with self._lock:
             if self._watcher is not None:
-                self._watcher.trash_emptied()
+                self._watcher.trash_changed(restored)
 
     def stop(self, finish: bool = False) -> None:
         """Stop for good; ``ended`` follows."""

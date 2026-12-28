@@ -8,6 +8,7 @@ the job of :mod:`dcache_sync.localfs` and :mod:`dcache_sync.remote`.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Optional
@@ -88,6 +89,11 @@ def parent_of(path: str) -> str:
     """Relative path of the parent directory; ``""`` for the root's children."""
     parent = str(PurePosixPath(path).parent)
     return "" if parent == "." else parent
+
+
+def another_name(path: str) -> str:
+    """In the trash, for a file with the same name as one that is there already."""
+    return f"{path}.dcache-sync-{uuid.uuid4().hex[:8]}"
 
 
 def is_under(path: str, directory: str) -> bool:

@@ -501,12 +501,13 @@ class Watcher:
         self._answer = (question, False)
         self.queue.put(FULL)
 
-    def trash_emptied(self) -> None:
-        """Count again what is in the trash. If dCache was full, try again."""
+    def trash_changed(self, restored: bool = False) -> None:
+        """Count again what is in the trash. If dCache was full, try again.
+        ``restored``: files were moved out of it, so sync them."""
         self._trash_emptied += 1
         self._trash_next = 0.0
         self._made_space = self.status.phase is Phase.FULL
-        self.queue.put(READY)
+        self.queue.put(FULL if restored else READY)
 
     def _interrupt(self, finish: bool) -> None:
         self._finishing = finish
@@ -700,7 +701,7 @@ class Watcher:
             logger.debug("Can't count what is in the trash: %s", exc)
             delay = self.SPACE_DELAY
         else:
-            self.trash, self._trash_counted = Trash(len(found.files), found.size), state
+            self.trash, self._trash_counted = Trash(len(found.items), found.size), state
             delay = max(self.TRASH_DELAY, self.TRASH_REST * (time.monotonic() - start))
         if self._trash_emptied == state[1]:
             self._trash_next = time.monotonic() + delay

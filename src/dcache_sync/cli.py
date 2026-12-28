@@ -198,19 +198,36 @@ def cmd_trash(args) -> int:
     remote = connect(config)
     try:
         in_dcache, on_computer = trash.look_in_dcache(remote), trash.look_on_computer(root)
+        items = in_dcache.items + on_computer.items
+        if args.restore:
+            chosen = list(dict.fromkeys(
+                item for path in args.restore for item in trash.newest(items, path)))
+            if not chosen:
+                print("Not in the trash. To see what is: dcache-sync trash --list")
+                return 1
+            results = [trash.restore_on_computer(root, [i for i in chosen if not i.in_dcache]),
+                       trash.restore_in_dcache(remote, [i for i in chosen if i.in_dcache])]
+            return _print_trash_result("restored", results)
+        if args.list:
+            for item in sorted(items, key=lambda item: (item.name, item.day)):
+                print(f"{item.day}  {format_size(item.size):>10}  "
+                      f"{'in dCache' if item.in_dcache else 'locally  '}  {item.name}")
         for name, found in (("In dCache", in_dcache), ("On this computer", on_computer)):
-            print(f"{name}: {len(found.files)} file(s), {format_size(found.size)}")
+            print(f"{name}: {len(found.items)} file(s), {format_size(found.size)}")
         if config.remote_trash:
             print(f"Your own trash folder '{config.remote_trash}' in dCache is not included.")
         if not args.empty:
             return 0
-        results = [trash.empty_on_computer(on_computer),
-                   trash.empty_in_dcache(remote, in_dcache)]
+        return _print_trash_result("deleted", [
+            trash.empty_on_computer(root, on_computer), trash.empty_in_dcache(remote, in_dcache)])
     finally:
         remote.close()
-    failed = sum(r.failed for r in results)
-    print(f"{sum(r.deleted for r in results)} file(s) deleted"
-          + (f", {failed} FAILED" if failed else "") + ".")
+
+
+def _print_trash_result(what: str, results: list) -> int:
+    failed = [r for r in results if r.failed]
+    print(f"{sum(r.done for r in results)} file(s) {what}"
+          + (f", {sum(r.failed for r in failed)} FAILED: {failed[0].message}" if failed else "."))
     return 1 if failed else 0
 
 
@@ -253,7 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", cmd_status, "show what a sync would do, without changing anything"),
         ("sync", cmd_sync, "sync once"),
         ("watch", cmd_watch, "keep syncing as files change"),
-        ("trash", cmd_trash, "show how much is in the trash, or empty it"),
+        ("trash", cmd_trash, "show what is in the trash, restore files, or empty it"),
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("folder", nargs="?", default=".", help="dcache-sync folder (default: here)")
@@ -261,8 +278,13 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--allow-mass-delete", action="store_true",
                            help="allow this round to delete more files than the safety limit")
         if name == "trash":
-            p.add_argument("--empty", action="store_true",
-                           help="delete it permanently, in dCache and on this computer")
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--list", action="store_true", help="show the files")
+            how.add_argument("--restore", metavar="PATH", action="append",
+                             help="put a file back, or all files of a folder: the last version. "
+                             "PATH is as in --list. Can be used more than once")
+            how.add_argument("--empty", action="store_true",
+                             help="delete it permanently, in dCache and on this computer")
         p.set_defaults(func=func)
     return parser
 

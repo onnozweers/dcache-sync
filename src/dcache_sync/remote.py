@@ -27,7 +27,7 @@ from dcache_sync.connections import hang_up
 from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.limiter import Limits
-from dcache_sync.models import Entry, Snapshot, parent_of
+from dcache_sync.models import Entry, Snapshot, another_name, parent_of
 from dcache_sync.status import Space
 
 if TYPE_CHECKING:
@@ -648,7 +648,7 @@ class AdaRemote(Remote):
             except AdaPathError:             # deleted before today: keep both
                 if last:
                     raise
-                target += f".{uuid.uuid4().hex[:8]}"
+                target = another_name(target)
             except AdaAPIError as exc:
                 if last or not known or exc.status_code in (401, 403, 404):
                     raise

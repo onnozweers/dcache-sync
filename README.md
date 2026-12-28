@@ -131,7 +131,7 @@ dcache-sync init ~/dCache /pnfs/example.org/data/users/homer/sync \
 dcache-sync status ~/dCache                 # dry run: what would happen
 dcache-sync sync ~/dCache                   # one round
 dcache-sync watch ~/dCache                  # keep syncing
-dcache-sync trash ~/dCache                  # how much is in the trash
+dcache-sync trash ~/dCache                  # what is in the trash; also restores files
 ```
 
 ### Logging in
@@ -187,13 +187,17 @@ What dcache-sync deletes in dCache is moved to a hidden folder `.dcache-sync-tra
 synced dCache folder, which is not synced itself. It is never emptied automatically, and
 **it counts for your quota**: deleting files doesn't free any space until you empty the
 trash. The Status tab shows how much is in there. The trash on your computer takes space
-there. To empty them:
+there.
 
-* In the window, click on "… in the trash" in the Status tab, or choose "Empty trash…" in
-  the "More" menu of a folder. It shows how much there is on both sides, and you can
-  choose one of the two.
-* In a terminal, `dcache-sync trash ~/dCache` shows how much there is, and
-  `dcache-sync trash ~/dCache --empty` deletes both permanently.
+* In the window, click on "… in the trash" in the Status tab, or choose "Trash…" in the
+  "More" menu of a folder. It lists the files on both sides. Select files to restore them,
+  or to delete them permanently. Without a selection, you can empty the trash.
+* In a terminal, `dcache-sync trash ~/dCache --list` shows the files, `--restore PATH` puts
+  a file or a whole folder back, and `--empty` deletes everything in the trash permanently.
+
+A restored file goes back to its old place, and is then synced to the other side. If there
+is another file by now, it gets a name like `report (restored 2026-12-28).docx`; nothing is
+overwritten.
 
 In the Settings tab you can choose another trash folder in dCache, outside the synced one
 (`remote_trash` in `config.json`). dcache-sync never empties that. You can also turn it off
@@ -290,7 +294,7 @@ What dcache-sync does to protect your data:
 * **There is a trash on both sides.** Files that dcache-sync deletes are moved to
   `.dcache-sync-trash/<date>/` in the dCache folder, or to `.dcache-sync/trash/<date>/`
   in the local folder. The same goes for the old version in dCache of a file that you
-  changed. To restore a file, move it back. See [The trash](#the-trash).
+  changed. You can restore them; see [The trash](#the-trash).
 * **Tape.** Files that are only on tape (NEARLINE) are never downloaded,
   so dcache-sync never triggers staging one file at a time. They are reported
   as skipped: `status` and `dcache-sync -v sync` list them all, `sync` and
@@ -371,6 +375,7 @@ netrc login:
   file is on disk, and `watch` downloads it.
 * The trash in dCache, with a netrc login and with a macaroon for only the synced folder:
   160 deleted files in 160 folders were moved there in 5 s, and emptying it took 1 s.
+  Restored files were back on the computer within seconds.
 * With 15% of the answers to small requests thrown away on purpose, all files were still
   uploaded, and deleted files moved to the trash.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
@@ -457,7 +462,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 420 tests, no network
+.venv/bin/pytest           # 429 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
