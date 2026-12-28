@@ -5,6 +5,8 @@ Nextcloud (or any other) server in between. dcache-sync talks to the dCache
 REST API and a WebDAV door directly, through
 [ADA (dcache-pyclient)](https://github.com/sara-nl/dcache-pyclient).
 
+![The Status tab: one folder is up to date, another one is being downloaded](docs/status-tab.png)
+
 **Status: prototype.** The sync engine is tested against an
 in-memory stand-in that behaves like dCache where it matters, and the
 Ada adapter against recorded-style API responses. Both the sync and watch
