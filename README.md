@@ -396,8 +396,8 @@ Still to check:
 
 ## Wishes for Ada
 
-Things found while building on dcache-pyclient 1.1.2. dcache-sync works
-around each of them, but they would be better fixed in Ada. Points 1, 2, 3
+Things found while building on dcache-pyclient, checked with version 1.1.3. dcache-sync
+works around each of them, but they would be better fixed in Ada. Points 1, 2, 3
 and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
 yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
 about adding event commands.
