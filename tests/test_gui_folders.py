@@ -532,7 +532,9 @@ def test_second_start_adds_the_folder(tmp_path):
         assert wait_for(lambda: log.exists() and "[" + str(root) + "]" in log.read_text())
     finally:
         first.terminate()
-        first.wait(10)
+        _, shown = first.communicate(timeout=10)
+    assert " [box] " in shown                              # also in the terminal
+    assert not [line for line in shown.splitlines() if "Logging error" in line]
     assert str(root) in config.read_text()
 
 

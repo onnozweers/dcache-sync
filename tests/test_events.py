@@ -3,13 +3,14 @@ did in December 2026."""
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from ada.exceptions import AdaNotFoundError
+from ada.exceptions import AdaAuthenticationError, AdaNotFoundError
 
 from dcache_sync.remote import AdaRemote
 from dcache_sync.watch import FULL, RemoteEvents
@@ -243,3 +244,20 @@ def test_a_folder_is_known_as_soon_as_it_is_subscribed(api, tmp_path):
     ev._subscribe, ev.remote.concurrency = subscribe, 1
     ev.start_channel({"", "a"})
     assert known == [set(), {""}]
+
+
+@pytest.mark.parametrize("error, text", [
+    (AdaAuthenticationError("Check that the token is valid"), "refused the login"),
+    (ConnectionError("cable"), "interrupted (cable)"),
+])
+def test_what_is_said_when_the_stream_breaks(api, tmp_path, caplog, error, text):
+    ev = make_events(api, tmp_path)
+    ev.start_channel({""})
+    drain(ev.out)
+    ev.stop_event.wait = lambda seconds: ev.stop_event.set()
+    api.streams = [error]
+    with caplog.at_level(logging.INFO, "dcache_sync"):
+        ev.run()
+    [message] = [r.getMessage() for r in caplog.records]
+    assert text in message and "Check that" not in message
+    assert drain(ev.out) == [FULL]        # and that round gets a new token

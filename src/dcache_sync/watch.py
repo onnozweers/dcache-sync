@@ -298,9 +298,16 @@ class RemoteEvents(threading.Thread):
                 if time.monotonic() - started > 60:  # it did work for a while
                     self._told, backoff = False, 5
                 # Once is enough: the watcher reports it if dCache is gone.
-                logger.log(logging.DEBUG if self._told else logging.INFO,
-                           "dCache event stream interrupted (%s); reconnecting in %ds.",
-                           exc, backoff)
+                level = logging.DEBUG if self._told else logging.INFO
+                if classify(exc) is Kind.AUTH:
+                    # Often just an old token. The round that follows gets a new one,
+                    # or tells what the user must do.
+                    logger.log(level, "dCache refused the login for its events, perhaps because "
+                               "the token has expired; trying again in %ds.", backoff)
+                    logger.debug("The reason: %s", exc)
+                else:
+                    logger.log(level, "dCache event stream interrupted (%s); reconnecting "
+                               "in %ds.", exc, backoff)
                 self._told = True
                 self.out.put(FULL)  # we may have missed events
                 self.stop_event.wait(backoff)

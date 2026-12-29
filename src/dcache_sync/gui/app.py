@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+from dcache_sync.context import current_folder
 from dcache_sync.limiter import Limits
 from dcache_sync.version import ShowVersion, details
 
@@ -41,10 +42,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _name_folder(record: logging.LogRecord) -> bool:
+    """For the messages in the terminal: tell which folder it is about."""
+    folder = current_folder()                # this runs in the thread that logs
+    record.about = f"[{Path(folder).name}] " if folder else ""
+    return True
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
-                        format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+                        format="%(asctime)s %(levelname)-7s %(about)s%(message)s",
+                        datefmt="%H:%M:%S")
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_name_folder)
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
     if args.add_to_menu or args.remove_from_menu:
