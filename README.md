@@ -383,6 +383,9 @@ netrc login:
   and a conflict. A synced file whose disk copy is purged doesn't count as
   changed. After `ada-cli stage`, dCache sends an `IN_ATTRIB` event when the
   file is on disk, and `watch` downloads it.
+* Changing a synced file of 1 GB locally while its dCache copy was only on tape: the new
+  version was uploaded, and the old one moved to the trash without staging it. Another
+  computer, which had skipped the file until then, downloaded the new version.
 * The trash in dCache, with a netrc login and with a macaroon for only the synced folder:
   160 deleted files in 160 folders were moved there in 5 s, and emptying it took 1 s.
   Restored files were back on the computer within seconds.
@@ -415,8 +418,7 @@ Still to check:
 
 1. Trees with many more than 10,000 folders or 20,000 files.
 2. A laptop that sleeps while files change in dCache.
-3. Changing a file locally while its dCache copy is only on tape. (A file
-   that is purged from disk between the scan and the download is only tested
+3. A file that is purged from disk between the scan and the download. (Only tested
    with the in-memory stand-in.)
 
 ## Wishes for Ada
