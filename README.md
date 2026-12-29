@@ -152,6 +152,27 @@ click "Log in…" in the window when you are ready, or load the account in a ter
     eval $(oidc-agent-service use)
     oidc-add myaccount
 
+To set up oidc-agent, do this once. `oidc-agent-desktop` is for the window that asks for
+the password:
+
+    sudo apt install oidc-agent oidc-agent-desktop
+    eval $(oidc-agent-service use)
+    oidc-gen --iss=https://login.example.org/ \
+        --scope="openid profile offline_access wlcg.groups storage.read:/ storage.create:/ storage.modify:/" \
+        myaccount
+
+* `--iss` is the address of the token provider. Ask the administrators of your dCache or
+  your project for it, and which scopes you need. The scopes above worked with a provider
+  for WLCG tokens; others may have different ones.
+* You choose the name (`myaccount`), and fill it in when you add a folder.
+* `oidc-gen` lets you log in with your browser. Without a browser, add `--flow=device`:
+  then you get a link and a code to use on another device.
+* Then it asks for a new password, to encrypt the account on your computer. That is the
+  password that oidc-agent asks for later.
+
+To check it: `oidc-add -l` shows your accounts, and
+`oidc-token myaccount > /dev/null && echo OK` whether you get a token.
+
 **Macaroon.** If you don't have an account, a data manager who has one can give you a
 macaroon for a folder that exists already:
 
