@@ -263,6 +263,14 @@ class Folder(QObject):
         agent.ask_again(self.tokenclient)
         self._try_again()
 
+    @property
+    def waits_for_agent(self) -> bool:
+        """oidc-agent doesn't answer; maybe it's asking for the password."""
+        from dcache_sync import agent
+
+        return (self.tokenclient is not None and agent.is_slow()
+                and self.status.phase in (Phase.STARTING, Phase.SCANNING, Phase.SYNCING))
+
     def _try_again(self) -> None:
         if not self.running and not self._paused:        # it couldn't start
             self._retry.stop()

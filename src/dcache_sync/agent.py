@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +38,18 @@ UNREACHABLE = ("connect to url", "ssl cert", "timeout", "http sent 0", "http sta
 _lock = threading.Lock()
 _declined: set[str] = set()
 _retries = 0
+#: Since when the agent is busy with our question (``time.monotonic()``).
+_asked: Optional[float] = None
+
+#: Seconds. If the agent takes longer, it's probably waiting for the user.
+LONG = 30
+
+
+def is_slow() -> bool:
+    """Whether we have been waiting for the agent for a while. There is no time
+    limit: the user may have to look up the password."""
+    asked = _asked
+    return asked is not None and time.monotonic() - asked >= LONG
 
 
 def ask_again(client: Optional[str]) -> None:
@@ -127,11 +140,21 @@ class AgentToken(TokenOidcAgentAuth):
             _declined.discard(self.client)
         options = {**self.token_options, "min_valid_period": valid}
         try:
-            return self.agent.get_access_token(self.client, **options)
+            return self._get_from_agent(options)
         except Exception as exc:
             if not (_not_running(str(exc)) and start_agent()):
                 raise
-        return self.agent.get_access_token(self.client, **options)
+        return self._get_from_agent(options)
+
+    def _get_from_agent(self, options: dict) -> str:
+        global _asked
+        _asked = time.monotonic()
+        try:
+            return self.agent.get_access_token(self.client, **options)
+        finally:
+            if is_slow():
+                logger.info("oidc-agent took %d s to answer.", time.monotonic() - _asked)
+            _asked = None
 
     def _loaded(self) -> bool:
         """Whether the agent can give a token without asking for the password."""

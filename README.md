@@ -147,7 +147,9 @@ asks for a new one, and only tells you if that is refused too. dcache-sync start
 oidc-agent if it isn't running. (With another way to log in, it doesn't.) If the account
 is not loaded, for instance after a restart of the computer, oidc-agent asks for its
 password (this needs the package `oidc-agent-desktop`). It asks once; if you cancel that,
-click "Log in…" in the window when you are ready, or load the account in a terminal:
+click "Log in…" in the window when you are ready, or load the account in a terminal
+(see below). While oidc-agent waits for the password, syncing waits too; the Status tab
+says so after half a minute.
 
     eval $(oidc-agent-service use)
     oidc-add myaccount
@@ -342,7 +344,9 @@ What dcache-sync does to protect your data:
   (`stall_timeout` in `config.json`), and then tried again. After an upload,
   large files get extra time, in case the pool reads the file again. A download
   that has begun is broken off after 2 minutes without data, for instance after the
-  computer has slept.
+  computer has slept. On Linux, a connection is also given up when the server doesn't even
+  confirm for 2 minutes that it received something: then it isn't busy, but the network
+  is gone.
 * dCache is a busy system, and may not answer a request. Small requests are tried again
   after 1 minute, and changes like renaming after 2.5 minutes, because dCache may still
   carry out the first one until then. Other files go on meanwhile.
@@ -501,7 +505,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 458 tests, no network
+.venv/bin/pytest           # 462 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

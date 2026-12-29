@@ -25,7 +25,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence, TypeVar
 
 from dcache_sync.checksum import DCACHE_NAMES
-from dcache_sync.connections import hang_up
+from dcache_sync.connections import hang_up, notice_dead
 from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.limiter import Limits
@@ -46,6 +46,10 @@ TMP_PREFIX = ".dcache-sync-up-"
 #: within a second. But a pool may be set to read the whole file again first
 #: (``csm set policy -onwrite=on``). Allow for this many bytes per second.
 REREAD_SPEED = 50e6
+
+#: Give up a connection when the other side doesn't even confirm for this many
+#: seconds that it received something.
+DEAD_TIME = 120
 
 #: Break off a download when no data has come for this many seconds, once it has
 #: begun. (Before that, it may wait in a queue; see ``stall_timeout``.) Mostly the
@@ -606,6 +610,7 @@ class AdaRemote(Remote):
             def close(self):
                 self.inner.close()
 
+        notice_dead(client, DEAD_TIME)
         client._transport = Transport(client._transport)
         # With a proxy (HTTPS_PROXY), httpx uses other transports.
         client._mounts = {pattern: None if t is None else Transport(t)

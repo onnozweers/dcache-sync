@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from dcache_sync.connections import hang_up
-from dcache_sync.errors import Stopped
+from dcache_sync.connections import hang_up, notice_dead
+from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.remote import AdaRemote
 
 
@@ -84,3 +84,28 @@ def test_another_version_of_httpx():
     closed = []
     hang_up(SimpleNamespace(close=lambda: closed.append(True)))
     assert closed
+
+
+@pytest.mark.skipif(not hasattr(socket, "TCP_USER_TIMEOUT"), reason="only on Linux")
+def test_a_dead_connection_is_given_up():
+    """Really cutting off a connection needs root. But the system has the same
+    time limit for a server that doesn't take the data, and that we can do."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        with httpx.Client(timeout=30) as client:
+            notice_dead(client, 1)
+            start = time.monotonic()
+            with pytest.raises(httpx.TransportError) as info:
+                client.put(f"http://127.0.0.1:{listener.getsockname()[1]}/",
+                           content=bytes(20_000_000))
+    assert time.monotonic() - start < 20 and classify(info.value) is Kind.OFFLINE
+
+
+@pytest.mark.skipif(not hasattr(socket, "TCP_USER_TIMEOUT"), reason="only on Linux")
+def test_transfers_have_a_limit_for_dead_connections():
+    transport = httpx.HTTPTransport(socket_options=[(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)])
+    client = httpx.Client(transport=transport)
+    AdaRemote(SimpleNamespace(_api=None), "/x")._wrap_transport(client)
+    assert transport._pool._socket_options == [         # Ada's own is still there
+        (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+        (socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 120_000)]
+    client.close()

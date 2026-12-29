@@ -14,7 +14,7 @@ from dcache_sync.config import Config  # noqa: E402
 from dcache_sync.gui import window  # noqa: E402
 from dcache_sync.gui.login import LoginFields  # noqa: E402
 from dcache_sync.macaroon import LoginProblem  # noqa: E402
-from dcache_sync.status import Phase  # noqa: E402
+from dcache_sync.status import Phase, Status  # noqa: E402
 
 from test_gui import wait_for  # noqa: E402
 from test_gui_folders import idle, many  # noqa: E402, F401
@@ -67,3 +67,17 @@ def test_log_in_button(many, monkeypatch):  # noqa: F811
     assert idle(folder)                              # didn't wait for the next try
     assert card.login_button.isHidden()
     assert wait_for(card.login_button.isEnabled)
+
+
+def test_say_that_the_agent_does_not_answer(many, monkeypatch):  # noqa: F811
+    a = many("one", start=False)
+    folder, card = a.folders[0], a.window.cards[0]
+    monkeypatch.setattr(agent, "is_slow", lambda: True)
+    folder._set_status(Status(Phase.SYNCING))
+    assert "oidc-agent" not in card.details.text()               # logs in with netrc
+    folder.tokenclient = "surf"
+    folder._refresh()
+    assert "asking for your password" in card.details.text() and not card.details.isHidden()
+    monkeypatch.setattr(agent, "is_slow", lambda: False)
+    folder._refresh()
+    assert "oidc-agent" not in card.details.text()

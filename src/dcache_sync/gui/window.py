@@ -233,6 +233,8 @@ class FolderCard(QFrame):
         self.space.setVisible(bool(space))
         # The line about the macaroon says it already.
         details = "" if folder.macaroon_expired else texts.details(status, progress, finishing)
+        if folder.waits_for_agent:
+            details = texts.waiting_for_agent()
         self.details.setText(details)
         self.details.setVisible(bool(details))
         found, urgent = folder.macaroon, folder.macaroon_warning > 0

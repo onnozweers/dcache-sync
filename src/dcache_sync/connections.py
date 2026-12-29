@@ -1,4 +1,5 @@
-"""Breaking off connections that another thread is using."""
+"""Breaking off connections: those that are dead, and those that another thread
+is using."""
 
 from __future__ import annotations
 
@@ -7,6 +8,26 @@ import socket
 from typing import Any, Iterator
 
 logger = logging.getLogger("dcache_sync.remote")
+
+
+def notice_dead(client: Any, seconds: int) -> None:
+    """Let the system break off a connection when the other side hasn't
+    confirmed for this long that it received what we sent, for instance because
+    the network is gone. Otherwise that takes about 15 minutes. A server that is
+    busy does confirm it, so we can wait for its answer for much longer.
+
+    Only for new connections, and only on Linux.
+    """
+    if not hasattr(socket, "TCP_USER_TIMEOUT"):
+        return
+    option = (socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, int(seconds * 1000))
+    try:
+        for transport in (client._transport, *client._mounts.values()):
+            pool = getattr(transport, "_pool", None)
+            if pool is not None:
+                pool._socket_options = [*(pool._socket_options or ()), option]
+    except AttributeError as exc:            # another version of httpx
+        logger.debug("Can't set a time limit for dead connections: %s", exc)
 
 
 def _sockets(client: Any) -> Iterator[socket.socket]:

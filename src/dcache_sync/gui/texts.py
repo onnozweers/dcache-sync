@@ -84,6 +84,10 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
     return status.message
 
 
+def waiting_for_agent() -> str:
+    return tr("Waiting for oidc-agent. Maybe it is asking for your password in another window.")
+
+
 def contents(status: Status) -> str:
     """How much is in the folder; only if it is up to date."""
     found = status.contents

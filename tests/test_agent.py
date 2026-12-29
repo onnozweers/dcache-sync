@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -193,6 +194,31 @@ def test_setting_up_a_folder_asks_again(agent, remote, monkeypatch):
     monkeypatch.setattr(type(remote), "username", lambda self: "x")
     config = Config(remote_root="/x", api="https://dcache.invalid/api/v1", tokenclient="surf")
     assert setup.check_connection(config, connect) == ("x", False)
+
+
+def test_notice_that_the_agent_does_not_answer(agent, remote, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(module, "LONG", 0.05)
+    asked, answer, ask = threading.Event(), threading.Event(), agent.get_access_token
+
+    def slow(*args, **kwargs):
+        asked.set()
+        assert answer.wait(10)
+        return ask(*args, **kwargs)
+    agent.get_access_token = slow
+    assert not module.is_slow()
+    thread = threading.Thread(target=remote.check_auth)
+    thread.start()
+    assert asked.wait(10)
+    time.sleep(0.1)
+    assert module.is_slow()
+    answer.set()
+    thread.join(10)
+    assert not module.is_slow() and "oidc-agent took" in caplog.text
+    agent.get_access_token, agent.error = ask, "no account configured"
+    with pytest.raises(Exception):
+        remote.check_auth()
+    assert not module.is_slow()
 
 
 @pytest.fixture
