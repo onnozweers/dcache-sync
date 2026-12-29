@@ -18,9 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from ada.auth import MIN_VALID_TIME, TokenFileAuth
-from ada.exceptions import AdaAuthError, AdaSecurityError, AdaValidationError
-from ada.utils import check_file_permissions
+from ada.auth import MIN_VALID_TIME, TokenFileAuth, read_token_text
+from ada.exceptions import AdaAuthError, AdaSecurityError
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +64,7 @@ def parse(token: str) -> Optional[Macaroon]:
     """What a macaroon allows, or None if the token is something else.
 
     Anyone can add restrictions to a macaroon, so each kind may be there more
-    than once, and they all apply. (Ada only looks at the first of each.)
+    than once, and they all apply.
     """
     token = token.strip()
     try:
@@ -174,7 +173,8 @@ def load(path: str) -> Optional[Macaroon]:
     try:
         if not os.path.isfile(path) or os.path.getsize(path) > MAX_FILE:
             return None
-        return parse(TokenFileAuth._read_token(path))
+        text = Path(path).read_text(encoding="utf-8")
+        return parse(read_token_text(text, f"file '{path}'", links=False).token)
     except (OSError, UnicodeDecodeError, AdaAuthError):
         return None
 
@@ -182,12 +182,11 @@ def load(path: str) -> Optional[Macaroon]:
 def find(text: str) -> str:
     """The macaroon in a text that was pasted: the macaroon itself (perhaps
     broken into lines), a token file, or a link with it."""
-    from ada.services.macaroon import read_macaroon_text
-
+    found = ["".join(text.split())]
     try:
-        found = [read_macaroon_text(text)[0], "".join(text.split())]
-    except AdaValidationError:
-        found = []
+        found.insert(0, read_token_text(text, "this text", "macaroon").token)
+    except AdaAuthError:
+        pass
     for token in found:
         if parse(token) is not None:
             return token
@@ -261,12 +260,14 @@ class TokenFile(TokenFileAuth):
 
     def _read(self, seen: tuple) -> None:
         try:
-            check_file_permissions(self.tokenfile)
-            token = self._read_token(self.tokenfile)
+            text = Path(self.tokenfile).read_text(encoding="utf-8")
+            token = read_token_text(text, f"file '{self.tokenfile}'", links=False,
+                                    check_permissions=self.tokenfile).token
         except FileNotFoundError:
             return
-        except AdaAuthError:
-            self._seen = seen                    # empty: it's probably being written
+        except AdaAuthError as exc:
+            self._seen = seen                    # it's probably being written
+            logger.info("Still using the old token. %s", exc)
             return
         except (AdaSecurityError, OSError, UnicodeDecodeError) as exc:
             self._seen, self._problem = seen, str(exc)

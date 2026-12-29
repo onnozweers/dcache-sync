@@ -421,7 +421,7 @@ Still to check:
 
 ## Wishes for Ada
 
-Things found while building on dcache-pyclient, checked with version 1.1.3. dcache-sync
+Things found while building on dcache-pyclient, checked with version 1.3.0. dcache-sync
 works around each of them, but they would be better fixed in Ada. Points 1, 2, 3
 and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
 yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
@@ -441,8 +441,8 @@ about adding event commands.
    the bash ADA subscribes every subdirectory and follows new ones (`IN_CREATE,IN_ISDIR`).
 4. **No public method to list a directory with all details** (size, mtime,
    PNFS ID, locality, checksums) in one call. It would let dcache-sync drop
-   its use of `client._api` for scanning. For checksums alone,
-   [PR #116](https://github.com/sara-nl/dcache-pyclient/pull/116) does this.
+   its use of `client._api` for scanning. (For checksums alone, Ada does this
+   since version 1.2.0.)
 5. **Events are not public yet** (`AdaClient` has no event methods).
    dcache-sync uses `_state` and `_stream_events`, and creates channels and
    subscriptions itself. `_add_subscription` also doesn't return the
@@ -455,22 +455,15 @@ about adding event commands.
    around the private `WebdavClient._client`. `download` can't continue an
    interrupted download either (HTTP `Range`), so dcache-sync does that itself. See
    [issue #138](https://github.com/sara-nl/dcache-pyclient/issues/138).
-7. **A transfer can hang forever.** `WebdavClient` has no time limit for
-   waiting for an answer (`read=None`), so a connection that silently dies is
-   never noticed. The layer of point 6 sets one. See
-   [issue #135](https://github.com/sara-nl/dcache-pyclient/issues/135).
-8. **Space and quotas.** `poolgroups_for_path` also returns poolgroups that are only
+7. **Space and quotas.** `poolgroups_for_path` also returns poolgroups that are only
    for reading (the link has write preference 0); see
    [issue #137](https://github.com/sara-nl/dcache-pyclient/issues/137).
    `quota` looks at your primary group, but in a folder with the setgid bit, new files
    count for the group of the folder.
-9. Minor: `NamespaceService.mkdir` catches `(AdaNotFoundError, Exception)`,
-   which also hides network and auth errors. See
-   [issue #136](https://github.com/sara-nl/dcache-pyclient/issues/136).
-10. **No time limit for each request**, except for `get` and `whoami`. Ada waits 300 s for
-    an answer, which is long for a small request. dcache-sync puts a layer around the
-    private `DcacheAPI._client` to wait less long. See
-    [issue #139](https://github.com/sara-nl/dcache-pyclient/issues/139).
+8. **No time limit for each request**, except for `get` and `whoami`. Ada waits 300 s for
+   an answer, which is long for a small request. dcache-sync puts a layer around the
+   private `DcacheAPI._client` to wait less long. See
+   [issue #139](https://github.com/sara-nl/dcache-pyclient/issues/139).
 
 ## Development
 
@@ -478,7 +471,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 452 tests, no network
+.venv/bin/pytest           # 456 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

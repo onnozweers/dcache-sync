@@ -6,6 +6,7 @@ import http.server
 import threading
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from ada.exceptions import AdaAPIError
 from ada.webdav import WebdavClient
@@ -212,6 +213,19 @@ def test_only_the_rest_is_received(door, tmp_path, ranges):
 def test_a_whole_file(door, tmp_path):
     door.remote.get("f", str(tmp_path / "f"))
     assert (tmp_path / "f").read_bytes() == DATA and door.seen[0][1] is None
+
+
+@pytest.mark.parametrize("method", ["upload", "download"])
+def test_no_advice_about_ada_cli_when_the_connection_fails(door, tmp_path, monkeypatch, method):
+    def lost(request):
+        raise httpx.ReadError("connection reset")
+    (tmp_path / "f").write_bytes(b"")
+    monkeypatch.setattr(door.remote._webdav._client, "_transport", httpx.MockTransport(lost))
+    with pytest.raises(httpx.ReadError, match="^connection reset$"):
+        if method == "upload":
+            door.remote.put(str(tmp_path / "f"), "f")
+        else:
+            door.remote.get("f", str(tmp_path / "f"))
 
 
 def test_there_is_no_such_part(door, tmp_path):

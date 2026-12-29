@@ -42,9 +42,12 @@ def classify(exc: BaseException) -> Kind:
 
 def _classify_one(exc: BaseException) -> Kind:
     import httpx
-    from ada.exceptions import AdaAuthenticationError, AdaAuthError
+    from ada.exceptions import AdaAPIAddressError, AdaAuthenticationError, AdaAuthError
 
     if isinstance(exc, ServerUnavailable):
+        return Kind.OFFLINE
+    if isinstance(exc, AdaAPIAddressError) and exc.status_code:
+        # Something else answered, e.g. a web server in front of dCache.
         return Kind.OFFLINE
     if isinstance(exc, StorageFull):
         return Kind.FULL

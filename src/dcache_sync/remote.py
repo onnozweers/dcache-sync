@@ -19,6 +19,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence, TypeVar
@@ -322,6 +323,23 @@ class Remote(ABC):
             logger.info("Could not remove temporary upload '%s' yet: %s", tmp, exc)
 
 
+@contextmanager
+def network_errors():
+    """When a connection fails, Ada says what to do next, for people who use
+    ada-cli: not what we do, and with Ada's own time limits. So pass on the
+    error that it was caused by."""
+    import httpx
+
+    from ada.exceptions import AdaTransferError
+
+    try:
+        yield
+    except AdaTransferError as exc:
+        if isinstance(exc.__cause__, httpx.TransportError):
+            raise exc.__cause__ from None
+        raise
+
+
 class AdaRemote(Remote):
     """A dCache folder, through an :class:`ada.AdaClient`."""
 
@@ -519,9 +537,9 @@ class AdaRemote(Remote):
         """Make an httpx client break off transfers that hang, keep to the speed
         limits, and report file data to ``on_transfer``.
 
-        Ada waits forever for an answer, and has no options for this, so this
+        Ada has time limits, but no options for them or for the rest, so this
         puts a layer around the client's transport. (See README, "Wishes for
-        Ada".) Sending already has a time limit in Ada: 30 s without progress.
+        Ada".) The limit for sending is Ada's: 30 s without progress.
         """
         import httpx
 
@@ -624,7 +642,9 @@ class AdaRemote(Remote):
         return self._entry(rel, data)
 
     def put(self, local_path: str, rel: str) -> None:
-        self.webdav().upload(local_path, self.full(rel))
+        webdav = self.webdav()
+        with network_errors():
+            webdav.upload(local_path, self.full(rel))
 
     def get(self, rel: str, local_path: str) -> None:
         webdav = self.webdav()
@@ -632,7 +652,8 @@ class AdaRemote(Remote):
         if start and hasattr(webdav, "_request_auth"):
             self._get_rest(webdav, rel, local_path, start)
         else:
-            webdav.download(self.full(rel), local_path)
+            with network_errors():
+                webdav.download(self.full(rel), local_path)
 
     def _get_rest(self, webdav, rel: str, local_path: str, start: int) -> None:
         """Like Ada's ``WebdavClient.download()``, which can only download a whole

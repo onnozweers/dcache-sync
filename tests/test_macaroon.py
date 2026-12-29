@@ -13,7 +13,7 @@ from dcache_sync import setup
 from dcache_sync.cli import main
 from dcache_sync.config import Config
 from dcache_sync.errors import Kind, classify
-from dcache_sync.macaroon import NEEDED, LoginProblem, TokenFile, check, parse
+from dcache_sync.macaroon import NEEDED, LoginProblem, TokenFile, check, load, parse
 from dcache_sync.outage import Outage
 from dcache_sync.remote import AdaRemote
 
@@ -120,6 +120,18 @@ def test_without_a_new_token_the_old_one_is_kept(tmp_path):
     assert used(auth) == token
 
 
+def test_a_file_without_one_whole_token_is_not_used_yet(tmp_path):
+    path = tmp_path / "m"
+    old, new = make(before(3600), ALL), make(before(7200), ALL)
+    auth = TokenFile(write(path, old))
+    for text in ("[share]\nurl = https://x", f"{old}\n{new}\n"):
+        write(path, text)
+        assert used(auth) == old and not auth.changed()
+        assert load(str(path)) is None
+    write(path, new)
+    assert used(auth) == new and load(str(path)).expires
+
+
 def test_a_token_that_does_not_fit_is_never_used(tmp_path):
     path = tmp_path / "m"
     good, narrow = make(before(3600), "path:/data", ALL), make(before(3600), "path:/data/x", ALL)
@@ -147,7 +159,7 @@ def test_a_file_that_others_can_read_is_refused(tmp_path):
 
 def test_expired(tmp_path):
     path = tmp_path / "m"
-    auth = TokenFile(write(path, make(before(3600), ALL, before(-5))))   # Ada sees the first
+    auth = TokenFile(write(path, make(before(3600), ALL, before(-5))))
     with pytest.raises(LoginProblem, match="expired on .* Ask for a new one"):
         auth.validate()
     write(path, make(before(3600), ALL))

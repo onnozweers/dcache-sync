@@ -8,10 +8,11 @@ from urllib.parse import unquote
 import httpx
 import pytest
 from ada.api import DcacheAPI
-from ada.exceptions import AdaAPIError
+from ada.exceptions import AdaAPIAddressError, AdaAPIError
 from ada.services.namespace import NamespaceService
 
 from dcache_sync import remote as remote_module
+from dcache_sync.errors import Kind, classify
 from dcache_sync.remote import CHANGE_TIME, SMALL_TIME, AdaRemote
 
 from test_trash import Namespace
@@ -113,6 +114,24 @@ def test_do_not_ask_again_if_dcache_is_gone_or_the_user_wants_to_stop():
     with pytest.raises(httpx.ReadTimeout):
         remote.discard("a")
     assert [m for m, _ in api.asked].count("DELETE") == 2
+
+
+def test_another_server_that_answers_does_not_mean_deleted(monkeypatch):
+    """E.g. a web server in front of dCache, while dCache itself is down."""
+    auth = SimpleNamespace(headers=lambda: {}, get_httpx_auth=lambda: None)
+    monkeypatch.setattr("ada.api.build_ssl_kwargs", lambda auth, verify: {})
+    api = DcacheAPI("https://x/api/v1", auth)
+    answers = [httpx.Response(404, text="<html>Not found</html>"),
+               httpx.Response(404, json={"title": "Not Found", "status": "404"})]
+    api._client._transport = httpx.MockTransport(lambda request: answers[0])
+    api._client._mounts = {}
+    remote = AdaRemote(SimpleNamespace(_api=api), "/box")
+    assert not remote.is_online()
+    with pytest.raises(AdaAPIAddressError) as info:
+        remote.stat("a")
+    assert classify(info.value) is Kind.OFFLINE
+    del answers[0]
+    assert remote.is_online() and remote.stat("a") is None
 
 
 def test_time_limits(monkeypatch):
