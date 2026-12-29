@@ -310,6 +310,9 @@ What dcache-sync does to protect your data:
 * Replacing a file in dCache is delete + move, because dCache files
   can't be overwritten. For a moment the file is absent on the server.
 * No selective sync yet.
+* A file keeps its modification time (in whole seconds), but only if version 0.6.5 or later
+  uploaded it. Before that, it got the time of the upload. If only the time of a file
+  changes, that isn't synced. Folders don't keep their time.
 * The commands show their progress as a log line every 10 seconds in the first
   minute, and then every minute (`progress_interval` in `config.json`).
 * The remaining time is an estimate. It takes into account that a small file
@@ -392,6 +395,8 @@ netrc login:
 * With 15% of the answers to small requests thrown away on purpose, all files were still
   uploaded, and deleted files moved to the trash.
 * When the connection died halfway a download of 80 MB, only the rest was downloaded again.
+* dCache keeps the time of a file that is uploaded with the header `X-OC-Mtime`, also when
+  the file is moved afterwards.
 * Moving a freshly uploaded `.dcache-sync-up-*` file onto the real name works.
 * `watch` with a macaroon, with and without `--chroot`: syncing both ways, events,
   and replacing the macaroon while it runs. An upload that was busy when the
@@ -414,11 +419,13 @@ after 3 seconds.
 A laptop that slept during a transfer of a large file: a download continued where it was,
 and finished without errors. An upload started again from the beginning.
 
+A laptop that slept for almost half an hour while a file was made in dCache: it downloaded
+the file after waking up, and followed the events again after that.
+
 Still to check:
 
 1. Trees with many more than 10,000 folders or 20,000 files.
-2. A laptop that sleeps while files change in dCache.
-3. A file that is purged from disk between the scan and the download. (Only tested
+2. A file that is purged from disk between the scan and the download. (Only tested
    with the in-memory stand-in.)
 
 ## Wishes for Ada
@@ -473,7 +480,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 456 tests, no network
+.venv/bin/pytest           # 458 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

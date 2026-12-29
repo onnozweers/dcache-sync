@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import os
 import threading
 from types import SimpleNamespace
 
@@ -213,6 +214,21 @@ def test_only_the_rest_is_received(door, tmp_path, ranges):
 def test_a_whole_file(door, tmp_path):
     door.remote.get("f", str(tmp_path / "f"))
     assert (tmp_path / "f").read_bytes() == DATA and door.seen[0][1] is None
+
+
+@pytest.mark.parametrize("modified, sent", [(1577880000.7, "1577880000"), (0, None)])
+def test_an_upload_keeps_the_time_of_the_file(door, tmp_path, monkeypatch, modified, sent):
+    seen = []
+
+    def answer(request):
+        seen.append(request.headers.get("X-OC-Mtime"))
+        return httpx.Response(201)
+    file = tmp_path / "f"
+    file.write_bytes(b"photo")
+    os.utime(file, (modified, modified))
+    monkeypatch.setattr(door.remote._webdav._client, "_transport", httpx.MockTransport(answer))
+    door.remote.put(str(file), "f")
+    assert seen == [sent]
 
 
 @pytest.mark.parametrize("method", ["upload", "download"])

@@ -643,8 +643,12 @@ class AdaRemote(Remote):
 
     def put(self, local_path: str, rel: str) -> None:
         webdav = self.webdav()
+        # Otherwise the file gets the time of the upload. dCache has this header
+        # for the ownCloud client. It only knows whole seconds.
+        modified = int(os.path.getmtime(local_path))
+        headers = {"X-OC-Mtime": str(modified)} if modified > 0 else None
         with network_errors():
-            webdav.upload(local_path, self.full(rel))
+            webdav.upload(local_path, self.full(rel), extra_headers=headers)
 
     def get(self, rel: str, local_path: str) -> None:
         webdav = self.webdav()
