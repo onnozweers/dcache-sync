@@ -344,9 +344,15 @@ What dcache-sync does to protect your data:
   (`stall_timeout` in `config.json`), and then tried again. After an upload,
   large files get extra time, in case the pool reads the file again. A download
   that has begun is broken off after 2 minutes without data, for instance after the
-  computer has slept. On Linux, a connection is also given up when the server doesn't even
-  confirm for 2 minutes that it received something: then it isn't busy, but the network
-  is gone.
+  computer has slept.
+* A connection is also given up when the server doesn't even confirm that it is still
+  there, for 4 minutes during a transfer and 2.5 minutes for other requests: then it isn't
+  busy, but the network is gone. (While sending, this only works on Linux.) A virtual
+  machine can't notice that its host has slept, so there it takes that long before
+  syncing goes on.
+* When a pool has too many transfers, dCache lets new ones wait in a queue. dcache-sync waits
+  too. By default, dCache itself gives up after 3 minutes (`webdav.mover.timeout`);
+  then the transfer is tried again later.
 * dCache is a busy system, and may not answer a request. Small requests are tried again
   after 1 minute, and changes like renaming after 2.5 minutes, because dCache may still
   carry out the first one until then. Other files go on meanwhile.
@@ -400,6 +406,8 @@ netrc login:
 * dCache computes checksums while it receives a file: after 300 MB it answered
   within 0.6 s. A pool can be set to read the file again
   (`csm set policy -onwrite=on`), which takes longer.
+* While the pools allowed no transfers for more than 2 minutes, uploads and downloads
+  waited in the queue, and were completed after that.
 * A file that is still being uploaded has no checksum and locality `NONE`,
   so it is left alone.
 * A channel expires 300 s after the last client disconnects (default; the
@@ -498,6 +506,10 @@ about adding event commands.
    an answer, which is long for a small request. dcache-sync puts a layer around the
    private `DcacheAPI._client` to wait less long. See
    [issue #139](https://github.com/sara-nl/dcache-pyclient/issues/139).
+9. **An upload doesn't wait for a mover.** While the pool has no free mover, the WebDAV door
+   doesn't read the data. `WebdavClient` gives up when it can't send for 30 s
+   (`SEND_TIMEOUT`), so an upload of more than some MB loses its place in the queue
+   (tried with 50 MB). dCache itself waits 3 minutes by default.
 
 ## Development
 
@@ -505,7 +517,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 462 tests, no network
+.venv/bin/pytest           # 464 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

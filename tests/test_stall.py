@@ -87,7 +87,27 @@ def test_large_uploads_get_more_time():
                headers={"Content-Length": str(500 * 10**9)})
     client.get("http://door/f")
     assert seen[0]["read"] == 900 + 10_000 and seen[1]["read"] == 900
-    assert seen[0]["write"] == 30               # the other limits are Ada's
+    assert seen[0]["connect"] == 30             # the other limits are Ada's
+
+
+def test_an_upload_may_wait_for_a_mover():
+    """dCache's door doesn't read the data while the pool has no mover for it."""
+    size = 20_000_000                           # more than fits in the buffers
+
+    def door():
+        connection, _ = server.accept()
+        with connection:
+            time.sleep(1)
+            left = size
+            while left > 0 and (data := connection.recv(1_000_000)):
+                left -= len(data)
+            connection.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=door, daemon=True).start()
+        with httpx.Client(timeout=httpx.Timeout(5, write=0.2)) as client:
+            AdaRemote(SimpleNamespace(_api=None), "/x")._wrap_transport(client)
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/f"
+            assert client.put(url, content=bytes(size)).status_code == 201
 
 
 @pytest.mark.parametrize("left_behind", [True, False])

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from dcache_sync.connections import hang_up, notice_dead
+from dcache_sync.connections import _sockets, hang_up, notice_dead
 from dcache_sync.errors import Kind, Stopped, classify
 from dcache_sync.remote import AdaRemote
 
@@ -101,11 +101,17 @@ def test_a_dead_connection_is_given_up():
 
 
 @pytest.mark.skipif(not hasattr(socket, "TCP_USER_TIMEOUT"), reason="only on Linux")
-def test_transfers_have_a_limit_for_dead_connections():
-    transport = httpx.HTTPTransport(socket_options=[(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)])
-    client = httpx.Client(transport=transport)
-    AdaRemote(SimpleNamespace(_api=None), "/x")._wrap_transport(client)
-    assert transport._pool._socket_options == [         # Ada's own is still there
-        (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
-        (socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 120_000)]
-    client.close()
+@pytest.mark.parametrize("wrap, seconds", [
+    (lambda client: AdaRemote(SimpleNamespace(_api=None), "/x")._wrap_transport(client), 240),
+    (AdaRemote._limit_waiting, 150),
+])
+def test_dead_connections_are_noticed(server, wrap, seconds):
+    """For transfers, and for the REST API with its events."""
+    with httpx.Client() as client:
+        wrap(client)
+        with client.stream("GET", server):
+            found, = _sockets(client)
+            assert found.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+            assert [found.getsockopt(socket.IPPROTO_TCP, option) for option in (
+                socket.TCP_KEEPIDLE, socket.TCP_KEEPINTVL, socket.TCP_USER_TIMEOUT)
+            ] == [60, 15, seconds * 1000]

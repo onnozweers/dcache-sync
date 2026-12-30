@@ -47,9 +47,12 @@ TMP_PREFIX = ".dcache-sync-up-"
 #: (``csm set policy -onwrite=on``). Allow for this many bytes per second.
 REREAD_SPEED = 50e6
 
-#: Give up a connection when the other side doesn't even confirm for this many
-#: seconds that it received something.
-DEAD_TIME = 120
+#: Give up a transfer when the other side is gone for this many seconds, or takes no
+#: data. The latter is normal for an upload when a pool is busy: the WebDAV door
+#: reads nothing until the pool has started a mover for it, and waits at most 3
+#: minutes for that (``webdav.mover.timeout``). If we gave up sooner, we would
+#: lose our place in the queue.
+DEAD_TIME = 240
 
 #: Break off a download when no data has come for this many seconds, once it has
 #: begun. (Before that, it may wait in a queue; see ``stall_timeout``.) Mostly the
@@ -429,6 +432,8 @@ class AdaRemote(Remote):
             def close(self):
                 self.inner.close()
 
+        # Not sooner: dCache may still carry out a change until then.
+        notice_dead(client, CHANGE_TIME)
         client._transport = Transport(client._transport)
         client._mounts = {pattern: None if t is None else Transport(t)
                           for pattern, t in client._mounts.items()}
@@ -543,7 +548,7 @@ class AdaRemote(Remote):
 
         Ada has time limits, but no options for them or for the rest, so this
         puts a layer around the client's transport. (See README, "Wishes for
-        Ada".) The limit for sending is Ada's: 30 s without progress.
+        Ada".) Ada's limit for sending, 30 s, is too short; see DEAD_TIME.
         """
         import httpx
 
@@ -594,7 +599,8 @@ class AdaRemote(Remote):
                     limit += int(request.headers.get("content-length", 0)) / REREAD_SPEED
                 request.extensions = {
                     **request.extensions,
-                    "timeout": {**request.extensions.get("timeout", {}), "read": limit},
+                    "timeout": {**request.extensions.get("timeout", {}), "read": limit,
+                                "write": DEAD_TIME},
                 }
                 if request.method == "PUT":
                     request = httpx.Request(

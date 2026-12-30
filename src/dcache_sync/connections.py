@@ -10,22 +10,32 @@ from typing import Any, Iterator
 logger = logging.getLogger("dcache_sync.remote")
 
 
-def notice_dead(client: Any, seconds: int) -> None:
-    """Let the system break off a connection when the other side hasn't
-    confirmed for this long that it received what we sent, for instance because
-    the network is gone. Otherwise that takes about 15 minutes. A server that is
-    busy does confirm it, so we can wait for its answer for much longer.
+#: Seconds. Check a silent connection after this time, and then this often.
+CHECK_AFTER, CHECK_EVERY = 60, 15
 
-    Only for new connections, and only on Linux.
+
+def notice_dead(client: Any, seconds: int) -> None:
+    """Let the system break off a connection when the other side is gone for this
+    long: it doesn't confirm that it received what we sent, or that it's still
+    there. For instance because the network is gone, or because this computer
+    has slept, which a virtual machine can't notice. Otherwise we would wait for
+    an answer that never comes. A server that is busy does confirm it, so we can
+    wait for its answer for much longer.
+
+    Only for new connections.
     """
-    if not hasattr(socket, "TCP_USER_TIMEOUT"):
-        return
-    option = (socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, int(seconds * 1000))
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    # The last one is only on Linux, and also counts while we are sending.
+    for name, value in (("TCP_KEEPIDLE", CHECK_AFTER), ("TCP_KEEPINTVL", CHECK_EVERY),
+                        ("TCP_KEEPCNT", max(1, (seconds - CHECK_AFTER) // CHECK_EVERY)),
+                        ("TCP_USER_TIMEOUT", seconds * 1000)):
+        if hasattr(socket, name):
+            options.append((socket.IPPROTO_TCP, getattr(socket, name), value))
     try:
         for transport in (client._transport, *client._mounts.values()):
             pool = getattr(transport, "_pool", None)
             if pool is not None:
-                pool._socket_options = [*(pool._socket_options or ()), option]
+                pool._socket_options = [*(pool._socket_options or ()), *options]
     except AttributeError as exc:            # another version of httpx
         logger.debug("Can't set a time limit for dead connections: %s", exc)
 
