@@ -91,6 +91,7 @@ class Slots:
         self.most = 1
         self.inherit: Callable[[], None] = lambda: None
         self._mine: dict[int, Slot] = {}
+        self._left = float("-inf")           # when the last transfer ended
 
     def enter(self, most: int, stop: Callable[[], bool]) -> bool:
         """Wait until there may be another transfer. False if ``stop()`` became true
@@ -104,6 +105,7 @@ class Slots:
         return True
 
     def leave(self) -> None:
+        self._left = self.movers.clock()
         self.movers.leave(self._mine.pop(threading.get_ident()))
 
     def wake(self) -> None:
@@ -135,6 +137,14 @@ class Slots:
         if slot is not None:
             slot.since = None
             self.movers.started(self)
+
+    def stalled(self) -> bool:
+        """Nothing gets on: dCache lets all our transfers wait, or it's the turn of
+        another folder."""
+        now, mine = self.movers.clock(), list(self._mine.values())
+        if mine:
+            return all(slot.waited(now) >= SLOW for slot in mine)
+        return self.busy()[0] is not None and now - self._left >= SLOW
 
     def busy(self) -> tuple[Optional[int], int]:
         """The number of transfers at a time because of a queue (None if there is no

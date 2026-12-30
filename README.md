@@ -537,7 +537,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 495 tests, no network
+.venv/bin/pytest           # 497 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

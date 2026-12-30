@@ -212,8 +212,13 @@ class Progress:
         return max(0.0, self._work(last[1] - first[1], last[2] - first[2])
                    / max(last[0] - first[0], 1e-9))
 
+    def _stalled(self) -> bool:
+        """Then the remaining time would only grow: we don't know how long it takes."""
+        return self.slots is not None and self.slots.stalled()
+
     def info(self) -> ProgressInfo:
         """The same as numbers. To be called about every second."""
+        stalled = self._stalled()
         with self._lock:
             now, left = self._now()
             total_files, total = self.total_files, self.total_size
@@ -229,8 +234,9 @@ class Progress:
         known = total_files is not None
         return ProgressInfo(
             self.kind, now[2], now[1], total_files, total if known else None, speed,
-            left / pace if known and pace > 0 else None,
-            busy, busy_left / pace if pace > 0 else 0.0 if not busy_left else None,
+            left / pace if known and pace > 0 and not stalled else None,
+            busy, None if stalled else
+            busy_left / pace if pace > 0 else 0.0 if not busy_left else None,
             fraction if known else None, waiting, waiting_seconds,
             *(self.slots.busy() if self.slots is not None else ()))
 
@@ -250,6 +256,8 @@ class Progress:
         if total_files is None:
             return f"{self.verb} {files:,} files, {format_size(done)}, {format_size(speed)}/s"
         left = f"{format_time(work_left / pace)} left" if pace > 0 else "remaining time unknown"
+        if self._stalled():
+            left = "waiting for dCache"
         if waiting:
             left = f"waiting for dCache to confirm {waiting} file(s)"
         if self.things:

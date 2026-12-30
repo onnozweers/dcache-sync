@@ -221,7 +221,7 @@ def test_dcache_goes_away_during_transfers(tmp_path, transfers):
     remote, clock = Unreliable(), Clock()
     root, syncer = make(tmp_path, remote, files=30, transfers=transfers,
                         small_transfers=transfers)
-    puts = []
+    puts, changed = [], []
 
     def put_error(rel):
         puts.append(rel)
@@ -233,7 +233,9 @@ def test_dcache_goes_away_during_transfers(tmp_path, transfers):
     def back():
         assert len(puts) < 10 + transfers    # nothing new was started
         assert leftovers(remote)
-        (root / "0.txt").write_text("changed on the way")
+        # Not one that is in dCache without us knowing: that would become a conflict.
+        changed.append(min(syncer.state.base()))
+        (root / changed[0]).write_text("changed on the way")
         remote.down = None
     clock.on_sleep = back
     result = syncer.run_until_done(make_outage(remote, clock))
@@ -241,7 +243,7 @@ def test_dcache_goes_away_during_transfers(tmp_path, transfers):
     # uploaded again, and not counted.
     assert not result.report.errors and 30 - transfers < syncer.changes <= 31
     assert sorted(remote.files) == sorted(f"{i}.txt" for i in range(30))
-    assert remote.read("0.txt") == b"changed on the way"
+    assert remote.read(changed[0]) == b"changed on the way"
     assert not list(remote.uploads) and not syncer.round().plan.work
 
 

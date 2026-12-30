@@ -144,6 +144,7 @@ class ProgressInfo:
     total_size: Optional[int]
     #: Bytes per second, lately.
     speed: float
+    #: None if not known, for instance while all transfers are waiting in a queue.
     seconds_left: Optional[float]
     #: The files being transferred right now, and how long it takes to finish
     #: only these (None if the speed is not known yet).

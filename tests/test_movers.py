@@ -16,6 +16,7 @@ import dcache_sync.executor as executor
 from dcache_sync.config import Config
 from dcache_sync.errors import Stopped
 from dcache_sync.movers import BUFFERS, Movers, Slots
+from dcache_sync.progress import Progress
 from dcache_sync.remote import AdaRemote
 from dcache_sync.sync import Syncer
 
@@ -148,6 +149,53 @@ def test_less_and_more_again(dcache, caplog):
         "dCache is busy (12 transfer(s) waiting in poolgroup 'pools'); "
         "transferring one file at a time.",
         "dCache is not busy any more; transferring as usual."]
+
+
+def test_no_remaining_time_while_everything_waits(dcache):
+    folder = dcache.folder("pools")
+    progress = Progress("Uploaded", 0, 10, 10_000, clock=dcache.clock, kind="upload")
+    progress.slots = folder
+
+    def left():
+        info = progress.info()
+        return info.seconds_left, info.busy_seconds_left, progress.report().split(", ")[-1]
+    for start in (True, False):              # one file is ready, the next one waits
+        assert folder.enter(4, lambda: False)
+        folder.request()
+        progress.begin(1000)
+        dcache.later(5)
+        if start:
+            folder.answered()
+            progress.add(1000)
+            progress.end()
+            folder.leave()
+    assert None not in left()[:2] and left()[2].endswith(" left")
+    dcache.later(5)
+    assert left() == (None, None, "waiting for dCache")
+    folder.answered()                        # it starts
+    assert None not in left()[:2] and left()[2].endswith(" left")
+
+
+def test_everything_waits_for_another_folder(dcache):
+    one, two = dcache.folder("pools"), dcache.folder("pools")
+    assert not two.stalled()                 # it has nothing to do
+    first, extra = Transfer(one), Transfer(two)
+    assert runs(first) and runs(extra)
+    dcache.queued["pools"] = 3
+    dcache.later(11)                         # now both know their poolgroup
+    dcache.later(1)
+    extra.done()
+    second = Transfer(two)
+    assert not runs(second, 0.05) and one.stalled() and not two.stalled()
+    dcache.later(10)
+    assert one.stalled() and two.stalled()
+    first.begin()
+    assert not one.stalled() and two.stalled()
+    first.done()
+    assert runs(second) and not two.stalled()
+    second.begin()
+    second.done()
+    assert not two.stalled()                 # just between two files
 
 
 def test_a_new_queue(dcache):
