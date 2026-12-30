@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -336,6 +337,17 @@ def test_settings_while_paused(many):
     assert folder.status.phase is Phase.PAUSED and Config.load(folder.root).transfers == 3
     folder.resume()
     assert idle(folder)
+
+
+def test_folders_share_the_queue_of_a_dcache(tmp_path, monkeypatch):
+    from dcache_sync.remote import AdaRemote
+
+    def make(root):
+        api = SimpleNamespace(base_url=f"https://{root.name[0]}/api")
+        return SimpleNamespace(remote=AdaRemote(SimpleNamespace(_api=api), "/x"))
+    a = App(None, make, QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    one, two, other = (a.make_syncer(tmp_path / name).remote.slots for name in ("a1", "a2", "b"))
+    assert one.movers is two.movers is not other.movers
 
 
 def test_folders_share_the_speed_limit(many):

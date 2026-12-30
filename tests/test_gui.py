@@ -242,7 +242,7 @@ def test_progress_is_shown(app):
     a.folders[0].start()
     busy(a, 2)
     card = a.window.cards[0]
-    assert card.title.text() == "Syncing" and not card.bar.isHidden()
+    assert wait_for(lambda: card.title.text() == "Syncing") and not card.bar.isHidden()
     assert card.details.text().startswith("Uploading 1 of 5 files")
     assert card.stop_button.isHidden()
 
@@ -262,6 +262,15 @@ def test_waiting_text():
     text = "Waiting for dCache to confirm 2 files (1 minute so far)"
     assert texts.finish_time(p) == text and texts.progress_text(p).split("\n")[1] == text
     assert "Waiting" not in texts.progress_text(replace(p, busy_files=3))
+
+
+def test_busy_text():
+    p = ProgressInfo("upload", 3, 400, 10, 1000, 0.0, None, 1, None, 0.4, 0, 0.0, 1, 12)
+    assert texts.details(Status(Phase.SYNCING), p).split("\n")[1] == (
+        "dCache is busy, with 12 transfers waiting; transferring one file at a time.")
+    assert texts.busy(replace(p, at_a_time=2, queued=0)) == (
+        "dCache is busy; transferring at most 2 files at a time.")
+    assert texts.busy(replace(p, at_a_time=None)) == ""
 
 
 def test_progress_of_making_folders(app):

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -21,6 +22,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date
+from inspect import signature
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence, TypeVar
 
@@ -30,6 +32,7 @@ from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, classify
 from dcache_sync.limiter import Limits
 from dcache_sync.models import Entry, Snapshot, another_name, parent_of
+from dcache_sync.movers import Slots, slots
 from dcache_sync.status import Space
 
 if TYPE_CHECKING:
@@ -71,6 +74,16 @@ TRIES = 3
 TRY_AGAIN = 1.0
 
 
+#: Requests about poolgroups.
+POOL_INFO = re.compile(r"/(units|links|poolgroups)(/|$)")
+
+# After 10 s, versions of Ada after 1.3.0 warn that a transfer is waiting. That
+# mentions Ada's time limits, not ours; a speed limit can cause it, too; and
+# movers.py already tells about a queue.
+logging.getLogger("ada.webdav").addFilter(
+    lambda record: record.funcName != "_warn_if_stalled")
+
+
 class RemoteNotFound(Exception):
     """The remote path does not exist."""
 
@@ -109,6 +122,10 @@ class Remote(ABC):
         self.trashed = 0
         #: To share a speed limit, replace it before the first transfer.
         self.limits = Limits()
+        #: To do less at a time while dCache has a queue; see movers.py.
+        self.slots: Optional[Slots] = None
+        #: The address of dCache. Folders with the same one can share ``slots.movers``.
+        self.server = ""
 
     @abstractmethod
     def list_dir(self, rel: str) -> list[Entry]:
@@ -373,6 +390,8 @@ class AdaRemote(Remote):
         self.concurrency = concurrency
         self.stall_timeout = stall_timeout
         self.limits = limits or Limits()
+        self.slots = slots(self)
+        self.server = getattr(self.api, "base_url", "")
         self._aborted = False
         if ignore is not None:
             self.ignore = ignore
@@ -411,6 +430,8 @@ class AdaRemote(Remote):
 
         def limit(request) -> float:
             if not request.url.path.partition("/namespace/")[1]:
+                if POOL_INFO.search(request.url.path):
+                    return SMALL_TIME
                 return float("inf")          # e.g. events
             if request.method == "GET":
                 return float("inf") if "children" in request.url.params else SMALL_TIME
@@ -548,7 +569,7 @@ class AdaRemote(Remote):
 
         Ada has time limits, but no options for them or for the rest, so this
         puts a layer around the client's transport. (See README, "Wishes for
-        Ada".) Ada's limit for sending, 30 s, is too short; see DEAD_TIME.
+        Ada".) In Ada 1.3.0, the limit for sending, 30 s, is too short; see DEAD_TIME.
         """
         import httpx
 
@@ -563,6 +584,8 @@ class AdaRemote(Remote):
             check()
             if self.on_transfer is not None:
                 self.on_transfer(n)
+
+        my = self.slots
 
         class Stream(httpx.SyncByteStream):
             def __init__(self, stream, limiter):
@@ -583,7 +606,11 @@ class AdaRemote(Remote):
                     for piece in self.pieces(chunk):
                         yield piece
                         count(len(piece))
+                        if self.limiter is up:
+                            my.sent(len(piece))
                         self.limiter.wait(len(piece), check)
+                        if self.limiter is up:
+                            my.next()
 
             def close(self):
                 self.stream.close()
@@ -606,7 +633,10 @@ class AdaRemote(Remote):
                     request = httpx.Request(
                         request.method, request.url, headers=request.headers,
                         stream=Stream(request.stream, up), extensions=request.extensions)
+                my.request()
                 response = self.inner.handle_request(request)
+                if response.status_code < 500:       # e.g. when there was no mover in time
+                    my.answered()
                 if request.method == "GET" and response.status_code in (200, 206):
                     # httpcore looks at this when it starts to read the data.
                     request.extensions["timeout"]["read"] = min(limit, FLOW_TIME)
@@ -685,7 +715,7 @@ class AdaRemote(Remote):
                     continue
                 if response.status_code >= 400:
                     response.read()
-                    webdav._raise_for_status(response)
+                    self._raise_for_status(webdav, response, rel)
                 if response.status_code == 206:
                     part = response.headers.get("content-range", "")
                     if not part.startswith(f"bytes {start}-"):
@@ -698,6 +728,14 @@ class AdaRemote(Remote):
                         out.write(chunk)
                 return
         raise RuntimeError(f"too many redirects while downloading '{rel}'")
+
+    @staticmethod
+    def _raise_for_status(webdav, response, rel: str) -> None:
+        check = webdav._raise_for_status
+        if len(signature(check).parameters) == 1:        # Ada 1.3.0
+            check(response)
+        else:
+            check(response, f"The download of '{rel}'")
 
     def move(self, old: str, new: str) -> None:
         self._move(self.full(old), self.full(new))

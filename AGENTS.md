@@ -42,6 +42,7 @@ The tests need no network and no display. The whole suite takes less than a minu
 | `sync.py` | One round: scan, plan, check the limits, execute |
 | `watch.py` | Keeps syncing: events, rounds, outages, pausing |
 | `remote.py`, `localfs.py` | The two sides; `Remote` is the interface, `AdaRemote` uses Ada |
+| `movers.py` | Fewer transfers at a time while dCache has a queue |
 | `state.py` | What both sides agreed on after the last sync (SQLite) |
 | `errors.py`, `outage.py` | What an error means, and waiting until dCache is back |
 | `status.py` | What a user interface can show |

@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -155,7 +156,7 @@ def door():
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        ranges = True
+        ranges, pause = True, 0
 
         def do_GET(self):
             wanted = self.headers.get("Range")
@@ -166,6 +167,7 @@ def door():
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            time.sleep(self.pause)
             start = int(wanted[6:-1]) if wanted and self.ranges else 0
             if start >= len(DATA):
                 self.send_error(416)
@@ -249,3 +251,12 @@ def test_there_is_no_such_part(door, tmp_path):
     with pytest.raises(AdaAPIError) as info:
         door.remote.get("f", str(tmp_path / "f"))
     assert info.value.status_code == 416
+
+
+def test_no_advice_from_ada_while_a_transfer_waits(door, tmp_path, monkeypatch, caplog):
+    """It mentions Ada's time limits, not ours, and we tell about a queue ourselves."""
+    monkeypatch.setattr("ada.webdav.STALL_NOTICE_DELAY", 0.05, raising=False)
+    door.handler.pause = 0.3
+    door.remote.get("f", str(tmp_path / "f"))
+    assert (tmp_path / "f").read_bytes() == DATA
+    assert not [r for r in caplog.records if r.name.startswith("ada")]

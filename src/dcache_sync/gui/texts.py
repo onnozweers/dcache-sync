@@ -66,7 +66,9 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
         return finish_time(progress)
     phase = status.phase
     if phase in (Phase.SCANNING, Phase.SYNCING):
-        return progress_text(progress) if progress is not None else ""
+        if progress is None:
+            return ""
+        return "\n".join(filter(None, (progress_text(progress), busy(progress))))
     if phase is Phase.IDLE:
         parts = []
         if status.pending:
@@ -248,6 +250,17 @@ def all_waiting(p: ProgressInfo) -> bool:
 def waiting(p: ProgressInfo) -> str:
     return tr("Waiting for dCache to confirm %n file(s) ({time} so far)", p.waiting_files,
               time=duration(p.waiting_seconds))
+
+
+def busy(p: ProgressInfo) -> str:
+    """That dCache has a queue, if so."""
+    if p.at_a_time is None:
+        return ""
+    speed = (tr("transferring one file at a time") if p.at_a_time == 1 else
+             tr("transferring at most %n file(s) at a time", p.at_a_time))
+    if p.queued:
+        return tr("dCache is busy, with %n transfer(s) waiting; {speed}.", p.queued, speed=speed)
+    return tr("dCache is busy; {speed}.", speed=speed)
 
 
 def finish_time(p: ProgressInfo) -> str:

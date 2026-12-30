@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from dcache_sync.context import current_folder
 from dcache_sync.limiter import Limits
+from dcache_sync.movers import Movers
 from dcache_sync.version import ShowVersion, details
 
 logger = logging.getLogger("dcache_sync.gui")
@@ -112,10 +113,15 @@ class App:
         self.qt.setWindowIcon(icon("sync", BLUE))
         self.settings = settings or QSettings("dcache-sync", "gui")
         self.limits = Limits(*self._saved_limits())      # shared by all folders
+        self.movers: dict[str, Movers] = {}              # shared per dCache
 
         def limited(root: Path):
             syncer = make_syncer(root)
-            syncer.remote.limits = self.limits
+            remote = syncer.remote
+            remote.limits = self.limits
+            if remote.slots is not None:
+                remote.slots.movers = self.movers.setdefault(remote.server,
+                                                             remote.slots.movers)
             return syncer
         self.make_syncer, self.connect = limited, connect
         self.log_file = log_file

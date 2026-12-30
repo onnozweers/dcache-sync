@@ -36,6 +36,7 @@ from dcache_sync.context import inherit
 from dcache_sync.errors import Kind, ServerUnavailable, Stopped, StorageFull, classify
 from dcache_sync.localfs import LocalFS, conflict_name
 from dcache_sync.models import BaseRecord, Entry, Snapshot, parent_of
+from dcache_sync.movers import Slots
 from dcache_sync.planner import Action, Plan, parents
 from dcache_sync.progress import Progress, format_size
 from dcache_sync.progress import logger as progress_logger
@@ -182,6 +183,7 @@ class Executor:
         with self._turn:
             if finish and self._transferring and self._running and not self._stop.is_set():
                 self._hold = True            # resume() is still possible
+                self._wake()
                 return
             self._cancelled.set()
         self._halt()
@@ -204,6 +206,12 @@ class Executor:
         with self._turn:
             self._stop.set()
             self._turn.notify_all()
+        self._wake()
+
+    def _wake(self) -> None:
+        """Workers that wait because dCache is busy must look what has changed."""
+        if self.remote.slots is not None:
+            self.remote.slots.wake()
 
     def _give_up(self, action: Action, exc: Exception, report: Report) -> None:
         report.errors.append((action, str(exc) or type(exc).__name__))
@@ -237,13 +245,16 @@ class Executor:
                 else:
                     levels = [actions]
                 for level in levels:
-                    self._run_parallel([Lane(level, workers)], report, lambda action: 1)
+                    # A conflict includes an upload and a download.
+                    self._run_parallel([Lane(level, workers)], report, lambda action: 1,
+                                       self.remote.slots if kind == "conflict" else None)
             finally:
                 self.progress = None
 
     def _transfer(self, kind: str, actions: list[Action], report: Report) -> None:
         with Progress(WORDS[kind][1], self.progress_interval, len(actions),
                       sum(_size(a) for a in actions), kind=kind) as progress:
+            progress.slots = self.remote.slots
             self.progress = progress
             self.remote.on_transfer, self.remote.on_resume = progress.add, progress.skip
             self._transferring = True
@@ -251,7 +262,8 @@ class Executor:
                 large = [a for a in actions if _size(a) > SMALL]
                 small = [a for a in actions if _size(a) <= SMALL]
                 self._run_parallel([Lane(large, self.transfers),
-                                    Lane(small, self.small_transfers)], report, _size)
+                                    Lane(small, self.small_transfers)], report, _size,
+                                   self.remote.slots)
             finally:
                 self._transferring = False
                 self.progress = None
@@ -266,9 +278,18 @@ class Executor:
             self.progress.end(ok)
 
     def _run_parallel(self, lanes: list[Lane], report: Report,
-                      size: Callable[[Action], int]) -> None:
+                      size: Callable[[Action], int], slots: Optional[Slots] = None) -> None:
         """Carry out the actions of all lanes. In total, no more run at the
-        same time than the highest limit. The first lanes go first."""
+        same time than the highest limit. The first lanes go first. With ``slots``,
+        it can be less while dCache is busy."""
+        most = max(self.transfers, self.small_transfers)
+
+        def free_lane() -> Optional[Lane]:
+            return next((x for x in lanes if x.todo and x.running < x.limit), None)
+
+        def stop_waiting() -> bool:
+            return self._stop.is_set() or self._hold or not any(x.todo for x in lanes)
+
         def work() -> None:
             lane = None
             while True:
@@ -276,6 +297,7 @@ class Executor:
                     if lane is not None:
                         lane.running -= 1
                         self._running -= 1
+                        lane = None
                     while self._hold and not self._stop.is_set():
                         if not self._running:        # this was the last one
                             self._cancelled.set()
@@ -284,13 +306,25 @@ class Executor:
                         self._turn.wait()
                     if self._stop.is_set():
                         return
-                    lane = next((x for x in lanes if x.todo and x.running < x.limit), None)
-                    if lane is None:
+                    if free_lane() is None:
                         return               # the others can do the rest
-                    lane.running += 1
-                    self._running += 1
-                    action = lane.todo.popleft()
-                self._attempt_counted(action, report, size(action))
+                if slots is not None and not slots.enter(most, stop_waiting):
+                    continue
+                try:
+                    with self._turn:
+                        # It may have taken a while.
+                        lane = None if stop_waiting() else free_lane()
+                        if lane is None:
+                            continue
+                        lane.running += 1
+                        self._running += 1
+                        action = lane.todo.popleft()
+                    if slots is not None and not any(x.todo for x in lanes):
+                        slots.wake()         # the others don't have to wait any more
+                    self._attempt_counted(action, report, size(action))
+                finally:
+                    if slots is not None:
+                        slots.leave()
 
         workers = min(max(x.limit for x in lanes),
                       sum(min(x.limit, len(x.todo)) for x in lanes))

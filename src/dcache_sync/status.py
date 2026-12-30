@@ -158,6 +158,11 @@ class ProgressInfo:
     waiting_files: int = 0
     waiting_seconds: float = 0.0
 
+    #: While dCache has a queue: do only so many transfers at a time. Otherwise None.
+    at_a_time: Optional[int] = None
+    #: How many transfers are waiting in that queue, ours included; 0 if not known.
+    queued: int = 0
+
     @property
     def transferring(self) -> bool:
         return self.kind in ("upload", "download")

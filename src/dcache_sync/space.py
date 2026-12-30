@@ -24,7 +24,7 @@ SETGID = 0o2000
 NOT_KNOWN = (401, 403, 404, 503)
 
 
-def _optional(ask: Callable[[], T]) -> Optional[T]:
+def optional(ask: Callable[[], T], statuses: tuple[int, ...] = NOT_KNOWN) -> Optional[T]:
     """None if this dCache doesn't have it, or doesn't tell us."""
     from ada.exceptions import AdaAPIError, AdaAuthenticationError
 
@@ -33,7 +33,7 @@ def _optional(ask: Callable[[], T]) -> Optional[T]:
     except AdaAuthenticationError:
         return None
     except AdaAPIError as exc:
-        if exc.status_code not in NOT_KNOWN:
+        if exc.status_code not in statuses:
             raise
         logger.debug("Not known: %s", exc)
         return None
@@ -48,7 +48,7 @@ def ask(remote: AdaRemote) -> Optional[Space]:
     limits = []
 
     def add_quota(kind: str, endpoint: str, **params: str) -> None:
-        for quota in _optional(lambda: api.get(endpoint, params=params)) or []:
+        for quota in optional(lambda: api.get(endpoint, params=params)) or []:
             total = quota.get(f"{policy}Limit")
             if total is not None:
                 limits.append(Limit(kind, max(0, total - quota.get(policy, 0)), total))
@@ -58,7 +58,7 @@ def ask(remote: AdaRemote) -> Optional[Space]:
         add_quota("group", f"quota/group/{folder['group']}")       # new files get this group
     else:
         add_quota("group", "quota/group", user="true")
-    pools = _optional(lambda: _poolgroup(remote))
+    pools = optional(lambda: _poolgroup(remote))
     if pools is not None:
         limits.append(pools)
     return Space(tuple(limits), policy == "custodial") if limits else None

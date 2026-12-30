@@ -13,6 +13,7 @@ from collections import deque
 from typing import Callable, Optional
 
 from dcache_sync.context import inherit
+from dcache_sync.movers import Slots
 from dcache_sync.status import ProgressInfo
 
 logger = logging.getLogger("dcache_sync.progress")
@@ -97,6 +98,8 @@ class Progress:
                  kind: str = "", things: str = "") -> None:
         self.things = things
         self.kind = kind
+        #: To show that dCache is busy.
+        self.slots: Optional[Slots] = None
         self.verb = verb
         self.interval = interval
         self.total_files = files          # None: not known beforehand
@@ -228,7 +231,8 @@ class Progress:
             self.kind, now[2], now[1], total_files, total if known else None, speed,
             left / pace if known and pace > 0 else None,
             busy, busy_left / pace if pace > 0 else 0.0 if not busy_left else None,
-            fraction if known else None, waiting, waiting_seconds)
+            fraction if known else None, waiting, waiting_seconds,
+            *(self.slots.busy() if self.slots is not None else ()))
 
     def report(self) -> str:
         with self._lock:
