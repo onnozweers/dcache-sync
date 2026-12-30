@@ -36,7 +36,7 @@ class Namespace:
         self.mkdirs, self.lock = [], threading.Lock()
 
     def check_activity(self, purpose, *activities):
-        """Ada asks this since after 1.3.0; only a macaroon can forbid something."""
+        """Ada asks this first; only a macaroon can forbid something."""
 
     @staticmethod
     def _path(endpoint):

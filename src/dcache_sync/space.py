@@ -67,12 +67,7 @@ def ask(remote: AdaRemote) -> Optional[Space]:
 def _poolgroup(remote: AdaRemote) -> Optional[Limit]:
     """If there are more, the one with the most space: they may share pools."""
     client = remote.client
-    names = client.poolgroups_for_path(remote.root)
-    # Ada also finds those that are only for reading.
-    writable = {name for link in remote.api.get("links")
-                if (link.get("preferences") or {}).get("write", 1) > 0
-                for name in link.get("poolGroups") or []}
-    names = [name for name in names if name in writable]
+    names = client.poolgroups_for_path(remote.root, writable=True)
     found = [Limit("poolgroup" if len(names) == 1 else "poolgroups",
                    space.free + space.removable, space.total)
              for space in map(client.space, names)]

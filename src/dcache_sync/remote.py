@@ -22,7 +22,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date
-from inspect import signature
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence, TypeVar
 
@@ -77,9 +76,8 @@ TRY_AGAIN = 1.0
 #: Requests about poolgroups.
 POOL_INFO = re.compile(r"/(units|links|poolgroups)(/|$)")
 
-# After 10 s, versions of Ada after 1.3.0 warn that a transfer is waiting. That
-# mentions Ada's time limits, not ours; a speed limit can cause it, too; and
-# movers.py already tells about a queue.
+# After 10 s, Ada warns that a transfer is waiting. That mentions Ada's time limits,
+# not ours; a speed limit can cause it, too; and movers.py already tells about a queue.
 logging.getLogger("ada.webdav").addFilter(
     lambda record: record.funcName != "_warn_if_stalled")
 
@@ -569,7 +567,7 @@ class AdaRemote(Remote):
 
         Ada has time limits, but no options for them or for the rest, so this
         puts a layer around the client's transport. (See README, "Wishes for
-        Ada".) In Ada 1.3.0, the limit for sending, 30 s, is too short; see DEAD_TIME.
+        Ada".)
         """
         import httpx
 
@@ -715,7 +713,7 @@ class AdaRemote(Remote):
                     continue
                 if response.status_code >= 400:
                     response.read()
-                    self._raise_for_status(webdav, response, rel)
+                    webdav._raise_for_status(response, f"The download of '{rel}'")
                 if response.status_code == 206:
                     part = response.headers.get("content-range", "")
                     if not part.startswith(f"bytes {start}-"):
@@ -728,14 +726,6 @@ class AdaRemote(Remote):
                         out.write(chunk)
                 return
         raise RuntimeError(f"too many redirects while downloading '{rel}'")
-
-    @staticmethod
-    def _raise_for_status(webdav, response, rel: str) -> None:
-        check = webdav._raise_for_status
-        if len(signature(check).parameters) == 1:        # Ada 1.3.0
-            check(response)
-        else:
-            check(response, f"The download of '{rel}'")
 
     def move(self, old: str, new: str) -> None:
         self._move(self.full(old), self.full(new))

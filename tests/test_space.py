@@ -96,6 +96,12 @@ def test_more_poolgroups(api):
     assert ask(api).limits == (Limit("poolgroups", 90 * TB, 100 * TB),)
 
 
+def test_only_poolgroups_for_reading(api):
+    api.answers["links"][0]["preferences"]["write"] = 0
+    api.answers["quota/user"] = quota(0, TB)
+    assert [limit.kind for limit in ask(api).limits] == ["user"]
+
+
 def test_a_poolgroup_that_is_not_running(api):
     api.answers["poolgroups/pools/space"] = space(0, total=0)
     assert ask(api) is None

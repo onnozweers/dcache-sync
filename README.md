@@ -475,8 +475,7 @@ Still to check:
 
 ## Wishes for Ada
 
-Things found while building on dcache-pyclient, checked with version 1.3.0, and with
-what was added to its `main` branch until 30 December 2026. dcache-sync
+Things found while building on dcache-pyclient, checked with version 1.4.0. dcache-sync
 works around each of them, but they would be better fixed in Ada. Points 1, 2, 3
 and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
 yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
@@ -510,26 +509,16 @@ about adding event commands.
    around the private `WebdavClient._client`. `download` can't continue an
    interrupted download either (HTTP `Range`), so dcache-sync does that itself. See
    [issue #138](https://github.com/sara-nl/dcache-pyclient/issues/138).
-7. **Space and quotas.** `poolgroups_for_path` also returns poolgroups that are only
-   for reading (the link has write preference 0). Solved after 1.3.0, with `writable=True`; see
-   [issue #137](https://github.com/sara-nl/dcache-pyclient/issues/137). dcache-sync still
-   looks at the links itself, as long as it also works with 1.3.0.
-   `quota` looks at your primary group, but in a folder with the setgid bit, new files
-   count for the group of the folder.
+7. **Quotas.** `quota` looks at your primary group, but in a folder with the setgid bit,
+   new files count for the group of the folder.
 8. **No time limit for each request**, except for `get` and `whoami`. Ada waits 300 s for
    an answer, which is long for a small request. dcache-sync puts a layer around the
    private `DcacheAPI._client` to wait less long. See
    [issue #139](https://github.com/sara-nl/dcache-pyclient/issues/139).
-9. **An upload doesn't wait for a mover.** While the pool has no free mover, the WebDAV door
-   doesn't read the data. `WebdavClient` gives up when it can't send for 30 s
-   (`SEND_TIMEOUT`), so an upload of more than some MB loses its place in the queue
-   (tried with 50 MB). dCache itself waits 3 minutes by default. Solved after 1.3.0: it is
-   240 s now, and `upload_stall_timeout` changes it. See
-   [issue #156](https://github.com/sara-nl/dcache-pyclient/issues/156).
-10. **The queues of a poolgroup.** There is no method for `poolgroups/<name>/queues`, which
-    shows how many movers are running and waiting in each pool. dcache-sync asks for it
-    through `client._api`. The numbers can be a minute old. (After 1.3.0, Ada does tell when
-    a transfer has to wait, but it doesn't ask for the queues.)
+9. **The queues of a poolgroup.** There is no method for `poolgroups/<name>/queues`, which
+   shows how many movers are running and waiting in each pool. dcache-sync asks for it
+   through `client._api`. The numbers can be a minute old. (Ada tells it when a transfer
+   has to wait, but it doesn't ask for the queues.)
 
 ## Development
 
@@ -537,7 +526,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 497 tests, no network
+.venv/bin/pytest           # 498 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
