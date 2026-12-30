@@ -509,7 +509,8 @@ about adding event commands.
 9. **An upload doesn't wait for a mover.** While the pool has no free mover, the WebDAV door
    doesn't read the data. `WebdavClient` gives up when it can't send for 30 s
    (`SEND_TIMEOUT`), so an upload of more than some MB loses its place in the queue
-   (tried with 50 MB). dCache itself waits 3 minutes by default.
+   (tried with 50 MB). dCache itself waits 3 minutes by default. See
+   [issue #156](https://github.com/sara-nl/dcache-pyclient/issues/156).
 
 ## Development
 
