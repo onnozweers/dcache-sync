@@ -71,8 +71,6 @@ def details(status: Status, progress: Optional[ProgressInfo], finishing: bool = 
         return "\n".join(filter(None, (progress_text(progress), busy(progress))))
     if phase is Phase.IDLE:
         parts = []
-        if status.pending:
-            parts.append(tr("Something has changed; it will be synced now."))
         if status.errors:
             parts.append(tr("Trying again later. The reason is in the Activity tab."))
         if status.skipped:

@@ -106,7 +106,7 @@ def test_every_phase_has_a_text_and_an_icon():
 def test_not_up_to_date_when_something_has_changed():
     status = Status(Phase.IDLE, errors=1, pending=True)
     assert texts.title(status) == "Looking for changes"
-    assert "will be synced" in texts.details(status, None)
+    assert texts.details(replace(status, errors=0), None) == ""
     assert icons.look(status) == icons.look(Status(Phase.SCANNING))
     assert icons.severity(status) > icons.severity(Status(Phase.IDLE))
 
