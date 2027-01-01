@@ -29,6 +29,7 @@ def check_connection(config: Config, connect: Callable[[Config], Remote],
     remote = _log_in(config, connect)        # fails early on a bad URL or login
     try:
         remote.check_auth()
+        remote.check_door()
         entry = remote.stat("")
         if entry is not None and not entry.is_dir:
             raise SetupError(f"'{config.remote_root}' in dCache is a file, not a folder.")

@@ -190,6 +190,9 @@ class Remote(ABC):
     def check_auth(self) -> None:
         """Fail early if the credentials have expired, or don't fit."""
 
+    def check_door(self) -> None:
+        """Fail if the user chose a WebDAV door that can't be trusted."""
+
     def login_changed(self) -> bool:
         """Whether there are new credentials, that were not tried yet."""
         return False
@@ -546,6 +549,7 @@ class AdaRemote(Remote):
                 from ada.webdav import WebdavClient, discover_webdav_door
 
                 try:
+                    self.check_door()
                     door = self._door or discover_webdav_door(self.api, self.api.auth)
                 except Exception:
                     self.probe()  # Ada doesn't say it if the network is the cause
@@ -827,6 +831,20 @@ class AdaRemote(Remote):
         elif token := getattr(auth, "token", None):          # e.g. $BEARER_TOKEN
             macaroon.check(token, *folders)
         auth.validate()
+
+    def check_door(self) -> None:
+        # Ada only does this in its own upload() and download().
+        from ada.webdav import check_door
+
+        from dcache_sync.macaroon import LoginProblem
+
+        if not self._door:
+            return
+        if not self._door.lower().startswith("https://"):
+            raise LoginProblem(
+                f"The address of the WebDAV door must start with 'https://': '{self._door}'. "
+                "Otherwise your password or token could be read on the way.")
+        check_door(self.api, self._door)
 
     def login_changed(self) -> bool:
         from dcache_sync.agent import AgentToken

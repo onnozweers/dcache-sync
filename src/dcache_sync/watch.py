@@ -89,7 +89,7 @@ class RemoteEvents(threading.Thread):
         """Create a channel, and forget the previous one.
 
         dCache answers with an empty body and the channel's URL in the
-        Location header. Ada (1.4.1) looks for an ID in the body, so its
+        Location header. Ada (1.5.0) looks for an ID in the body, so its
         own method can't be used. (See README, "Wishes for Ada".)
         """
         api, state = self.remote.api, self.service._state

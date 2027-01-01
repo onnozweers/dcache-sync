@@ -98,3 +98,63 @@ def test_event_from_ada_is_mapped_to_its_folder(tmp_path, remote):
     assert out.get_nowait() == "sub"
     ev._on_event({"event": {"mask": ["IN_Q_OVERFLOW"]}, "subscription": url})
     assert out.get_nowait() == FULL
+
+
+# ---- a WebDAV door that the user chose ----
+
+def with_door(door, trusted=()):
+    from ada.auth import TokenAuth
+
+    class API(FakeAPI):
+        auth, verify, trusted_doors = TokenAuth("secret"), True, trusted
+
+        def get(self, endpoint, params=None, **_kwargs):
+            if endpoint == "doors":
+                return [{"protocol": "https", "addresses": ["webdav.example.org"], "port": 2880}]
+            return super().get(endpoint, params)
+
+        def get_absolute(self, url):
+            return {}                        # config.js, without a door
+    client = SimpleNamespace(_api=API(TREE), close=lambda: None,
+                             auth=SimpleNamespace(validate=lambda: None),
+                             whoami=lambda: {"username": "homer"})
+    return AdaRemote(client, ROOT, door=door)
+
+
+@pytest.mark.parametrize("door, trusted", [
+    ("https://webdav.example.org:2880", ()),           # dCache names it
+    ("https://dcache.example.org:2880", ()),           # the host of the API
+    ("https://alias.example.org", ("alias.example.org",)),
+])
+def test_a_door_that_is_known(door, trusted):
+    remote = with_door(door, trusted)
+    assert remote.webdav().door == door
+    remote._webdav.close()
+
+
+@pytest.mark.parametrize("door, message", [
+    ("https://webdav.example.com:2880", "doesn't name 'webdav.example.com'"),
+    ("http://webdav.example.org:2880", "must start with 'https://'"),
+    ("webdav.example.org:2880", "must start with 'https://'"),
+])
+def test_a_door_that_gets_no_token(door, message):
+    from ada.exceptions import AdaAuthError
+
+    from dcache_sync.errors import Kind, classify
+
+    remote = with_door(door)
+    with pytest.raises(AdaAuthError, match=message) as caught:
+        remote.webdav()
+    assert remote._webdav is None
+    assert classify(caught.value) is Kind.AUTH         # stop, not one error for each file
+
+
+def test_an_unknown_door_is_refused_when_setting_up():
+    from ada.exceptions import AdaAuthError
+
+    from dcache_sync import setup
+    from dcache_sync.config import Config
+
+    with pytest.raises(AdaAuthError, match="webdav.example.com"):
+        setup.check_connection(Config(remote_root=ROOT),
+                               lambda c: with_door("https://webdav.example.com"))

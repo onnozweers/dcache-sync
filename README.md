@@ -142,6 +142,11 @@ and `--netrc`. Without these, it does what ADA's own configuration says. dcache-
 stores only *how* to log in, never the token (except a macaroon that you paste in the
 window).
 
+dcache-sync finds the WebDAV door itself. If you set one (`--door`, or "Advanced" in the
+Settings tab), it must start with `https://`, and dCache or you must have named it: in
+`trusted_doors` in ADA's configuration, or with its own entry in your netrc file. Otherwise
+dcache-sync doesn't send your password or token to it.
+
 **oidc-agent.** Tokens are renewed automatically. If dCache refuses a token, dcache-sync
 asks for a new one, and only tells you if that is refused too. dcache-sync starts
 oidc-agent if it isn't running. (With another way to log in, it doesn't.) If the account
@@ -475,7 +480,7 @@ Still to check:
 
 ## Wishes for Ada
 
-Things found while building on dcache-pyclient, checked with version 1.4.1. dcache-sync
+Things found while building on dcache-pyclient, checked with version 1.5.0. dcache-sync
 works around each of them, but they would be better fixed in Ada. Points 1, 2, 3
 and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
 yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
@@ -526,7 +531,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 499 tests, no network
+.venv/bin/pytest           # 506 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),

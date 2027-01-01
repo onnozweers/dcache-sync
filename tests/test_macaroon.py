@@ -210,8 +210,8 @@ def test_setup_says_that_the_folder_must_exist():
 
     def mkdir(rel):
         raise AdaForbiddenError("Permission denied")
-    remote = SimpleNamespace(check_auth=lambda: None, stat=lambda rel: None, mkdir=mkdir,
-                             close=lambda: None)
+    remote = SimpleNamespace(check_auth=lambda: None, check_door=lambda: None,
+                             stat=lambda rel: None, mkdir=mkdir, close=lambda: None)
     with pytest.raises(setup.SetupError, match="exists already"):
         setup.check_connection(Config(remote_root="/data"), lambda c: remote, create=True)
 
