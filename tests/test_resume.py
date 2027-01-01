@@ -185,7 +185,7 @@ def door():
     port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
     auth = SimpleNamespace(headers=lambda: {"Authorization": "secret"},
-                           get_httpx_auth=lambda: None, get_client_cert=lambda: None)
+                           get_httpx_auth=lambda url=None: None, get_client_cert=lambda: None)
     remote = AdaRemote(SimpleNamespace(_api=None), "/x")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("ada.webdav.build_ssl_kwargs", lambda auth, verify: {})

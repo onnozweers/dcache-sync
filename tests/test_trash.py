@@ -92,6 +92,19 @@ def remote_for(api, **options):
 
 # ---- moving files to it ----
 
+def test_moving_a_file_does_not_list_its_folder():
+    """That would take long in a large folder, and each upload ends with a move."""
+    asked = []
+
+    class Api(Namespace):
+        def get(self, endpoint, params=None):
+            asked.append((self._path(endpoint), (params or {}).get("children")))
+            return super().get(endpoint, params)
+    api = Api("/box/a")
+    remote_for(api).move("a", "b")
+    assert api.files == ["/box/b"] and "/box" not in dict(asked)
+
+
 def test_it_is_used_unless_the_user_does_not_want_it(tmp_path):
     assert Config("/box").trash_folder == "/box/.dcache-sync-trash"
     assert Config("/").trash_folder == "/.dcache-sync-trash"

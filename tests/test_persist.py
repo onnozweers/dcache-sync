@@ -118,7 +118,7 @@ def test_do_not_ask_again_if_dcache_is_gone_or_the_user_wants_to_stop():
 
 def test_another_server_that_answers_does_not_mean_deleted(monkeypatch):
     """E.g. a web server in front of dCache, while dCache itself is down."""
-    auth = SimpleNamespace(headers=lambda: {}, get_httpx_auth=lambda: None)
+    auth = SimpleNamespace(headers=lambda: {}, get_httpx_auth=lambda url=None: None)
     monkeypatch.setattr("ada.api.build_ssl_kwargs", lambda auth, verify: {})
     api = DcacheAPI("https://x/api/v1", auth)
     answers = [httpx.Response(404, text="<html>Not found</html>"),
@@ -142,7 +142,7 @@ def test_time_limits(monkeypatch):
         seen.append((request.method, unquote(request.url.path).rpartition("/")[2],
                      request.extensions["timeout"]["read"]))
         return httpx.Response(200, json={"fileType": "DIR", "children": []})
-    auth = SimpleNamespace(headers=lambda: {}, get_httpx_auth=lambda: None,
+    auth = SimpleNamespace(headers=lambda: {}, get_httpx_auth=lambda url=None: None,
                            get_client_cert=lambda: None, get_ssl_context=lambda: None)
     monkeypatch.setattr("ada.api.build_ssl_kwargs", lambda auth, verify: {})
     api = DcacheAPI("https://x/api/v1", auth)

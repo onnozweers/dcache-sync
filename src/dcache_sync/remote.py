@@ -501,7 +501,9 @@ class AdaRemote(Remote):
 
     def _move(self, old: str, new: str) -> None:
         """With whole dCache paths."""
-        self._persist(lambda: self.client.namespace.mv(old, new),
+        # Ada would list the whole folder for each file, to see that it isn't a link. We
+        # know that: it's our own upload, or it comes from a listing, without the links.
+        self._persist(lambda: self.client.namespace.mv(old, new, check_symlink=False),
                       lambda: not self._exists(old) and self._exists(new))
 
     def _delete(self, path: str) -> None:

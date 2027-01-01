@@ -475,7 +475,7 @@ Still to check:
 
 ## Wishes for Ada
 
-Things found while building on dcache-pyclient, checked with version 1.4.0. dcache-sync
+Things found while building on dcache-pyclient, checked with version 1.4.1. dcache-sync
 works around each of them, but they would be better fixed in Ada. Points 1, 2, 3
 and 5 are about the event code, which `ada-cli` and `AdaClient` don't use
 yet; [issue #35](https://github.com/sara-nl/dcache-pyclient/issues/35) is
@@ -526,7 +526,7 @@ With a clone of dcache-pyclient next to this one:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -e ../dcache-pyclient -e '.[gui]' pytest flake8
-.venv/bin/pytest           # 498 tests, no network
+.venv/bin/pytest           # 499 tests, no network
 ```
 
 Layout: `gui/` (tray icon and window), `status.py` (what a user interface can show),
